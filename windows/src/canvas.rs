@@ -264,9 +264,6 @@ impl<'a> Canvas<'a> {
     }
 
     // ---- text ----
-    pub fn text_extents(&self, s: &str) -> (f32, f32, f32, f32, f32) {
-        font::extents(s, self.st.font_size, self.st.weight)
-    }
     /// Fills `s` at the current point, which is the start of its baseline, and moves the point past it.
     pub fn show_text(&mut self, s: &str) {
         let (x, y) = self.current.unwrap_or((0.0, 0.0));

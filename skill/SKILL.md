@@ -1,11 +1,11 @@
 ---
 name: atoll
-description: Use when starting, or already running, any task on this Linux PC that will take longer than about a minute (copying or verifying files, backups, downloads, builds, installs, video encoding, imports, long scripts), when a running task needs the user to act or choose, when the user asks to see progress, or when changing or adding an animation, icon or component of the Atoll island in the GNOME top bar.
+description: Use when starting, or already running, any task on this PC (Linux or Windows) that will take longer than about a minute (copying or verifying files, backups, downloads, builds, installs, video encoding, imports, long scripts), when a running task needs the user to act or choose, when the user asks to see progress, or when changing or adding an animation, icon or component of the Atoll island (in the GNOME top bar, or near the top of the screen on Windows).
 ---
 
-# Atoll, the island in the top bar
+# Atoll, the island at the top of the screen
 
-A pill in the middle of the user's top bar (the date and time sit on the left). It is always there:
+A pill at the top center of the screen: in the GNOME top bar on Linux (the date and time sit on the left), and floating just below the top edge on Windows, where the user can drag it anywhere and it snaps back home like a magnet. Both behave the same and take the same commands. It is always there:
 
 | State | What the user sees |
 |---|---|
@@ -18,7 +18,7 @@ Hovering makes it grow slightly, and staying on it opens the details. A click op
 
 Your part: report every task longer than about a minute that has something to measure, and ask through the island when the user must act.
 
-`ATOLL="python3 $HOME/.claude/skills/atoll/scripts/atoll.py"`
+`ATOLL="$HOME/.claude/skills/atoll/scripts/atoll"` (it finds Python 3 under any of its names, also in Git Bash on Windows)
 
 | When | Command |
 |---|---|
@@ -50,7 +50,7 @@ Leave `--show` out for the normal choice: `bar` with a percentage, `steps` with 
 | Waiting for a service | `dots` | |
 | Little room | `ring` | |
 
-To show the user what the island can do, run `python3 ~/.claude/skills/atoll/scripts/demo.py` in the background: a 2 minute tour with made-up tasks.
+To show the user what the island can do, run `python3 ~/.claude/skills/atoll/scripts/demo.py` in the background (`py -3` instead of `python3` on Windows): a 2 minute tour with made-up tasks.
 
 `$ATOLL components` lists everything that exists now, including what other agents added. `$ATOLL play confetti` plays an overlay once; confetti already plays by itself on `done`.
 
@@ -71,7 +71,7 @@ answer=$($ATOLL ask swap-drive --title "Photos copied" \
 ```
 
 - Title: what happened or what is needed, in a few words. Detail: the steps, one per line, numbered when there are several, starting with the verb.
-- Use `--until` when the computer can detect that the step is done. Otherwise give a button such as `done="I've done it"`. Use at most two buttons, the main one first; the island adds "Hide" itself.
+- Use `--until` when the computer can detect that the step is done. On Windows it runs in `cmd.exe`, so write it for that, such as `--until "if exist E:\ (exit 0) else (exit 1)"`. Otherwise give a button such as `done="I've done it"`. Use at most two buttons, the main one first; the island adds "Hide" itself.
 - Check that an action is safe before asking for it: eject a drive first, then ask the user to unplug it.
 - Say the same thing in the chat, because the user may be away from the PC.
 - A click answers only the question on the island. Deleting, formatting, spending money, sending something or logging out needs the user's yes in the chat, and Claude's own permission prompts stay where they are.
@@ -81,7 +81,7 @@ answer=$($ATOLL ask swap-drive --title "Photos copied" \
 Have the script that does the work report its own progress. For a command you can't change, run a feeder beside it:
 
 ```bash
-ATOLL="python3 $HOME/.claude/skills/atoll/scripts/atoll.py"
+ATOLL="$HOME/.claude/skills/atoll/scripts/atoll"
 # (rsync's own progress output is buffered when piped, so count the files instead)
 rsync -a "$SRC/" "$DST/" & job=$!
 total=$(find "$SRC" -type f | wc -l)
@@ -100,8 +100,9 @@ When no component shows the information well, make one. Read [references/extendi
 
 ## Setup and limits
 
-- `bash ~/.claude/skills/atoll/scripts/install.sh` installs the GNOME extension (once per PC). GNOME loads it at the next login. Never log the user out to load it. Until then a tray icon stands in, and `ask` shows a desktop notification with the same buttons.
+- Linux: `bash ~/.claude/skills/atoll/scripts/install.sh` installs the GNOME extension (once per PC). GNOME loads it at the next login. Never log the user out to load it. Until then a tray icon stands in, and `ask` shows a desktop notification with the same buttons.
+- Windows: the island is `~/.claude/skills/atoll/bin/atoll-island.exe`, installed by `install.ps1` from the repository, and it starts with Windows. Any `$ATOLL` command starts it when it isn't running. If it is missing, ask the user to run `install.ps1` again.
 - It shows conversations that run on this PC. Cloud conversations do not appear.
-- If the island is missing, run `gnome-extensions info atoll@iishutdown.github.io`, then read `$XDG_RUNTIME_DIR/atoll/.island-status` for the loading error.
+- If the island is missing on Linux, run `gnome-extensions info atoll@iishutdown.github.io`, then read `$XDG_RUNTIME_DIR/atoll/.island-status` for the loading error. On Windows the same status file is `%LOCALAPPDATA%\atoll\run\.island-status`.
 - After a GNOME upgrade, add the new version to `shell-version` in `extension/atoll@iishutdown.github.io/metadata.json` and run the installer again.
 - Leave the user's other extensions alone: never change the `enabled-extensions` list except through the installer, which only adds this one.

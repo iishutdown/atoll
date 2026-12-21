@@ -1,5 +1,6 @@
 // Atoll for Windows: the island near the top of the screen. See README-windows.md.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(not(windows), allow(dead_code))] // the menu and the commands are used by the window only
 mod canvas;
 mod font;
 mod island;

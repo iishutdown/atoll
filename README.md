@@ -1,6 +1,6 @@
 # Atoll
 
-**A living island in the middle of your GNOME top bar.** It shows what your coding agent is doing, how far a long task is, and when something needs you.
+**A living island in the middle of your GNOME top bar, or at the top of your Windows screen.** It shows what your coding agent is doing, how far a long task is, and when something needs you.
 
 ![Atoll growing from a small pill into a copy with progress, opening its details, and asking for something](docs/atoll.gif)
 
@@ -28,6 +28,22 @@ python3 ~/.claude/skills/atoll/scripts/demo.py
 ```
 
 `./install.sh` again updates it, and `./uninstall.sh` removes it. The date and time move to the left of the top bar while Atoll is on. Your other extensions are left alone.
+
+### On Windows
+
+Windows has no top bar, so there the island floats at the top center of the screen, a little below the edge, above every window. Hold the left button on it and drag it anywhere. Bring it back near the top center and it snaps into place, like a magnet. Right-click it to change its size, or to send it back home.
+
+You need Python 3 (`winget install Python.Python.3.12`). In PowerShell:
+
+```powershell
+git clone https://github.com/iishutdown/atoll.git
+cd atoll
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+It builds the island if Rust is installed, or else downloads it from the latest release. It starts with Windows. `install.ps1` again updates it, and `uninstall.ps1` removes it. The commands below are the same on both systems; on Windows, run them from Git Bash, which is what Claude Code uses, or with `py -3` in place of `python3`.
+
+Limits on Windows: games in exclusive fullscreen can cover the island, as they cover every window.
 
 ## Using it
 
@@ -59,7 +75,7 @@ Atoll keeps its own copy, in `~/.local/share/atoll/icons`, so you can move or de
 ## From your own scripts
 
 ```bash
-ATOLL="python3 $HOME/.claude/skills/atoll/scripts/atoll.py"
+ATOLL="$HOME/.claude/skills/atoll/scripts/atoll"   # any system with Python 3
 
 $ATOLL set backup --title "Backing up photos" --percent 42 --eta 900 --detail "790 of 1,870 files"
 $ATOLL set backup --percent 60 --show transfer --data '{"from":"Laptop","to":"USB drive"}'

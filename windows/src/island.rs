@@ -163,7 +163,6 @@ struct Area {
     t: f32,
     p: Option<f32>,
     task: Option<String>, // a task of its own (in the card); else the island's
-    born: f64,
     seconds: f32, // overlays end after this long
 }
 
@@ -186,14 +185,12 @@ pub struct Hit {
     pub rect: (f32, f32, f32, f32),
     pub key: Option<String>,
     pub task: String,
-    pub main: bool,
 }
 
 /// What the window should do after an event.
 #[derive(Debug, PartialEq)]
 pub enum Action {
     OpenClaude(Option<String>),
-    Menu,
 }
 
 pub struct MenuEntry {
@@ -343,7 +340,7 @@ impl Island {
 
     fn area(&mut self, name: &str) -> Area {
         self.next_id += 1;
-        Area { id: self.next_id, name: name.into(), t: 0.0, p: None, task: None, born: now(), seconds: 0.0 }
+        Area { id: self.next_id, name: name.into(), t: 0.0, p: None, task: None, seconds: 0.0 }
     }
 
     // ---- settings and the icon ----
@@ -1374,16 +1371,12 @@ impl Island {
                         let text = font::ellipsize(label, size, weight, bw - 20.0);
                         let tw = font::width(&text, size, weight);
                         cv.label(&text, bx + (bw - tw) / 2.0, by + (bh - lh) / 2.0, size, weight, rgba(if main { 0x1f1e1d } else { 0xfaf9f5 }, alpha));
-                        self.hits.push(Hit { rect: (bx, by, bw, bh), key: key.clone(), task: task.clone(), main });
+                        self.hits.push(Hit { rect: (bx, by, bw, bh), key: key.clone(), task: task.clone() });
                     }
                 }
             }
             y += ih + 7.0;
         }
-    }
-
-    pub fn tick_second(&mut self) {
-        self.refresh();
     }
 }
 

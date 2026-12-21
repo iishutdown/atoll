@@ -60,6 +60,8 @@ $ATOLL reload                                                               # pr
 $ATOLL set demo --title "Trying battery" --percent 40 --show battery && sleep 8; $ATOLL clear demo
 ```
 
+On Windows there is no `gjs`: `~/.claude/skills/atoll/bin/atoll-island.exe --preview OUT_DIR` saves pictures of the island in its usual states instead. The Windows island runs these same `.js` files in its own JavaScript engine, with the same `cr` calls (paths, `arc`, `curveTo`, `fill`, `stroke`, `clip`, `save`/`restore`, `translate`/`scale`/`rotate`, text), so one component works on both.
+
 1. Look at the preview picture, and also run it with `{"percent":null}`.
 2. `reload` must print the name among "Loaded". A component that throws is switched off until the next reload, and the normal bar shows instead.
 3. Add a row to "Choosing the animation" in `SKILL.md`.
