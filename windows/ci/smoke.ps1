@@ -71,7 +71,7 @@ Shot 'card'
 $c = Center
 Drag $c[0] ($home0.T + 30) ($c[0] - 320) ($home0.T + 330)
 $moved = [W]::Rect()
-Check ([Math]::Abs((($moved.L + $moved.R) / 2) - ($c[0] - 320)) -lt 12 -and $moved.T -gt 250) "drag moves it (top $($moved.T))"
+Check ([Math]::Abs((($moved.L + $moved.R) / 2) - ($c[0] - 320)) -lt 12 -and $moved.T -gt 250) "drag moves it (center $((($moved.L + $moved.R) / 2)), wanted $($c[0] - 320); top $($moved.T))"
 Check ((Get-Content $settings -Raw) -match 'float_at') 'the new place is saved'
 Shot 'moved'
 

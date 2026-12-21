@@ -923,6 +923,16 @@ impl Island {
         self.retarget();
     }
 
+    /// A drag began: the card that hover opened folds away, so the island is small while it moves.
+    pub fn drag_started(&mut self) {
+        self.pressed = false;
+        self.deadlines.remove("peek");
+        if self.open == Open::Hover {
+            self.set_open(Open::No);
+        }
+        self.retarget();
+    }
+
     pub fn press(&mut self) {
         self.pressed = true;
         self.retarget();

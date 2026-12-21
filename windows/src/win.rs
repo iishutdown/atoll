@@ -289,7 +289,7 @@ impl App {
             let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN) as f32, GetSystemMetrics(SM_YVIRTUALSCREEN) as f32);
             let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN) as f32, GetSystemMetrics(SM_CYVIRTUALSCREEN) as f32);
             let s = self.scale();
-            let half = self.isle.w.value * s / 2.0;
+            let half = self.isle.w.target.min(self.isle.w.value) * s / 2.0;
             (x.clamp(vx + half.min(vw / 2.0), vx + vw - half.min(vw / 2.0)), y.clamp(vy, vy + vh - (BASE + 8.0) * s))
         }
     }
@@ -462,7 +462,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     if let Some(d) = a.drag.as_mut() {
                         if !d.moving && ((px - d.down.0).abs() > 4 || (py - d.down.1).abs() > 4) {
                             d.moving = true;
-                            a.isle.release();
+                            a.isle.drag_started();
                         }
                         if d.moving {
                             let raw = (px as f32 - d.grab.0, py as f32 - d.grab.1);
