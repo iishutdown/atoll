@@ -95,14 +95,19 @@ export class Island {
             can_focus: true, accessible_name: 'Claude', layout_manager: new Clutter.FixedLayout()});
         this.row = new St.BoxLayout({style_class: 'ci-row'});
         this.icon = this._canvas(this.settings.icon, 20, 20, 'atoll');
+        // A picture file chosen by the user (pick_icon.py) stands in for the drawn icon.
+        this.picture = new St.Icon({style_class: 'ci-picture', icon_size: 20, y_align: CENTER, x_align: CENTER,
+            fallback_icon_name: 'image-missing-symbolic', visible: false});
+        this.picture.set_pivot_point(0.5, 0.5);
         this.title = new St.Label({style_class: 'ci-title', y_align: CENTER, x_expand: true});
         this.title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this.slot = new St.Bin({y_align: CENTER});
         this.short = new St.Label({style_class: 'ci-short', y_align: CENTER});
         this.more = new St.Label({style_class: 'ci-more', y_align: CENTER});
         this.unseen = new St.Widget({style_class: 'ci-unseen', y_align: CENTER, visible: false});
-        for (const a of [this.icon, this.title, this.slot, this.short, this.more, this.unseen])
+        for (const a of [this.icon, this.picture, this.title, this.slot, this.short, this.more, this.unseen])
             this.row.add_child(a);
+        this._applyIcon();
         this.card = new St.BoxLayout({style_class: 'ci-card', orientation: Clutter.Orientation.VERTICAL, visible: false, opacity: 0});
         this.isle.add_child(this.row);
         this.isle.add_child(this.card);
@@ -200,6 +205,10 @@ export class Island {
         this.energy += (goal - this.energy) * (1 - Math.exp(-dt * 6));
         if (Math.abs(goal - this.energy) < 0.01)
             this.energy = goal;
+        if (this.picture.visible) { // a picture can't be redrawn, so it breathes with the energy instead
+            this.breath = ((this.breath ?? 0) + dt * 3) % (2 * Math.PI);
+            this.picture.scale_x = this.picture.scale_y = 1 + 0.07 * this.energy * Math.sin(this.breath);
+        }
         this.wait = (this.wait ?? 0) + dt;
         const alive = busy || this.energy > 0;
         if (this.wait >= 1 / 62) { // 60 drawings a second are plenty, also on faster screens
@@ -358,6 +367,7 @@ export class Island {
         const finished = this.tasks.filter(x => ['done', 'failed'].includes(x.state) && x.source !== 'claude' && !this.seen.has(this._key(x)));
         this.unseen.visible = !t && finished.length > 0;
         this.unseen.style_class = `ci-unseen ${finished.some(x => x.state === 'failed') ? 'failed' : ''}`;
+        this.picture.style = `color: ${['action', 'failed'].includes(t?.state) ? this.lib.stateColor(t.state) : this.lib.colors.clay};`;
         this.isle.remove_style_class_name('action');
         this.isle.remove_style_class_name('done');
         this.isle.remove_style_class_name('failed');
@@ -595,6 +605,11 @@ export class Island {
             this._report({played: this.play(c.name) ? c.name : null, nonce: c.nonce});
         else if (c.cmd === 'pin') {
             this._pin(c.name || null);
+        } else if (c.cmd === 'icon') { // pick_icon.py changed the settings file
+            this.settings = {icon: 'atoll', ...readJson(SETTINGS)};
+            this._applyIcon();
+            this._retarget();
+            this._report({icon: this.picture.visible ? 'file' : this.icon.component, nonce: c.nonce});
         }
     }
 
@@ -667,12 +682,11 @@ export class Island {
         for (const c of this.components.values()) {
             if (c.kind !== 'icon')
                 continue;
-            pick(c.name[0].toUpperCase() + c.name.slice(1), this.settings.icon === c.name, () => {
-                this.settings.icon = this.icon.component = c.name;
-                GLib.file_set_contents(SETTINGS, JSON.stringify(this.settings));
-                this.icon.queue_repaint();
-            });
+            pick(c.name[0].toUpperCase() + c.name.slice(1), this.settings.icon === c.name, () => this._setIcon(c.name));
         }
+        if (this._pictureFile())
+            pick('Your picture', this.settings.icon === 'file', () => this._setIcon('file'));
+        menu.addAction('Choose a picture…', () => this._choosePicture());
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         menu.addAction('Open Claude', () => this.openClaude(null));
         menu.connect('open-state-changed', (_m, open) => {
@@ -680,6 +694,44 @@ export class Island {
                 this._hover();
         });
         menu.open();
+    }
+
+    // ---- the icon: a drawn component, or a picture file ----
+    _pictureFile() {
+        const f = this.settings.icon_file;
+        return typeof f === 'string' && GLib.file_test(f, GLib.FileTest.IS_REGULAR) ? f : null;
+    }
+
+    _applyIcon() {
+        const file = this.settings.icon === 'file' ? this._pictureFile() : null;
+        if (file)
+            this.picture.gicon = new Gio.FileIcon({file: Gio.File.new_for_path(file)});
+        this.picture.visible = !!file;
+        this.picture.scale_x = this.picture.scale_y = 1;
+        this.icon.visible = !file;
+        const name = this.components.get(this.settings.icon)?.kind === 'icon' ? this.settings.icon : 'atoll';
+        if (!file && this.icon.component !== name) {
+            this.icon.component = name;
+            this.icon.memory = {};
+        }
+        this.icon.queue_repaint();
+    }
+
+    _setIcon(name) {
+        this.settings.icon = name;
+        GLib.file_set_contents(SETTINGS, JSON.stringify(this.settings));
+        this._applyIcon();
+        this._retarget();
+    }
+
+    // The desktop's file chooser runs in a helper, which copies the file and then sends the `icon` command.
+    _choosePicture() {
+        try {
+            Gio.Subprocess.new(['python3', `${this.ext.path}/pick_icon.py`, '--choose'],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
+        } catch (e) {
+            logError(e, 'Atoll');
+        }
     }
 
     // ---- the date and time move to the left ----

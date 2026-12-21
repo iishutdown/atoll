@@ -3,5 +3,5 @@
 set -euo pipefail
 id=atoll@iishutdown.github.io
 gnome-extensions disable "$id" 2>/dev/null || true
-rm -rf "$HOME/.local/share/gnome-shell/extensions/$id" "$HOME/.claude/skills/atoll" "$HOME/.config/atoll.json"
+rm -rf "$HOME/.local/share/gnome-shell/extensions/$id" "$HOME/.claude/skills/atoll" "$HOME/.config/atoll.json" "$HOME/.local/share/atoll"
 echo "Atoll is removed."
