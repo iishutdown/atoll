@@ -35,9 +35,13 @@ python3 ~/.claude/skills/atoll/scripts/demo.py
 |---|---|
 | Hover | See it grow a little. Stay on it to open the details. |
 | Click | Open the Claude desktop app at the conversation shown |
-| Right-click | Choose which running task to show, change the icon, or clear finished tasks |
+| Right-click | Choose which running task to show, change the icon or the position, or clear finished tasks |
 
 A green or red dot on the resting pill means a task ended while you were away.
+
+### Floating below the top bar
+
+Right-click the island and tick **Float below the top bar**. It then hangs right under the bar and stays above every window, also fullscreen ones, and notifications appear below it. Untick it to put the island back inside the bar.
 
 ### Your own icon
 

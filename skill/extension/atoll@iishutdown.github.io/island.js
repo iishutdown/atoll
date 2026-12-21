@@ -1,4 +1,4 @@
-// Atoll: one shape in the middle of the top bar that morphs between
+// Atoll: one shape in the middle of the top bar, or floating just below it, that morphs between
 // idle (icon) -> pill (task) -> card (details, or something the user must do).
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -77,6 +77,8 @@ export class Island {
         Main.sessionMode.connectObject('updated', () => this._moveClock(), this);
         Main.layoutManager.connectObject('monitors-changed', () => this._retarget(), this);
         Main.panel.connectObject('notify::height', () => this._retarget(), this);
+        global.display.connectObject('in-fullscreen-changed', () => this._retarget(), this);
+        Main.overview.connectObject('showing', () => this._retarget(true), 'hiding', () => this._retarget(false), this);
         this._startWatcher();
         this.refresh();
         this._every('tick', 1000, () => this.refresh());
@@ -88,6 +90,8 @@ export class Island {
         const panelH = Main.panel.height || 32;
         this.w = new Spring(20);
         this.h = new Spring(panelH - 6);
+        this.y = new Spring(this.settings.float ? panelH / this.scale : 3);
+        this.inOverview = Main.overview.visible;
         this.space = new St.Widget({reactive: false}); // keeps the room free in the panel
         Main.panel._centerBox.add_child(this.space);
 
@@ -111,7 +115,7 @@ export class Island {
         this.card = new St.BoxLayout({style_class: 'ci-card', orientation: Clutter.Orientation.VERTICAL, visible: false, opacity: 0});
         this.isle.add_child(this.row);
         this.isle.add_child(this.card);
-        Main.layoutManager.addTopChrome(this.isle, {trackFullscreen: true});
+        this._stack();
 
         this.isle.connect('notify::hover', () => this._hover());
         this.isle.connect('button-press-event', (_a, ev) => {
@@ -197,7 +201,7 @@ export class Island {
 
     // ---- animation clock: runs only while something moves ----
     _frame(dt) {
-        const moving = [this.w.step(dt), this.h.step(dt)].some(Boolean) || !this._placed;
+        const moving = [this.w.step(dt), this.h.step(dt), this.y.step(dt)].some(Boolean) || !this._placed;
         if (moving)
             this._place();
         const busy = this.task?.state === 'running' || this.task?.state === 'action';
@@ -229,7 +233,7 @@ export class Island {
 
     _wake() {
         if (!St.Settings.get().enable_animations) {
-            for (const s of [this.w, this.h])
+            for (const s of [this.w, this.h, this.y])
                 Object.assign(s, {value: s.target, speed: 0});
             this._place();
         }
@@ -244,7 +248,7 @@ export class Island {
         this._placed = true;
         const S = this.scale, w = 2 * Math.round(this.w.value * S / 2), h = Math.round(this.h.value * S);
         this.isle.set_size(w, h);
-        this.isle.set_position(m.x + Math.round((m.width - w) / 2), m.y + 3 * S);
+        this.isle.set_position(m.x + Math.round((m.width - w) / 2), m.y + Math.round(this.y.value * S));
         this.isle.style = `border-radius: ${Math.round(Math.min(h / S / 2, 24))}px;`;
         const rw = this.rowW * S, rh = this.rowH * S;
         this.row.set_size(rw, rh);
@@ -256,8 +260,23 @@ export class Island {
             o.set_size(w, h);
     }
 
+    // Floating, it stays above fullscreen windows too. In the bar, it hides with the bar.
+    _stack() {
+        if (this.isle.get_parent())
+            Main.layoutManager.removeChrome(this.isle);
+        this.isle.show();
+        Main.layoutManager.addTopChrome(this.isle, {trackFullscreen: !this.settings.float});
+    }
+
+    _setFloat(on) {
+        this.settings.float = on;
+        GLib.file_set_contents(SETTINGS, JSON.stringify(this.settings));
+        // Not inside the menu's own event: the menu hangs from the island.
+        this._after('float', 1, () => (this._stack(), this._retarget()));
+    }
+
     // Works out how big the island should be now, and lets the springs take it there.
-    _retarget() {
+    _retarget(inOverview = this.inOverview) {
         const S = this.scale, base = Main.panel.height / S - 6, t = this.task;
         this.rowH = Math.min(base, 28);
         this.row.set_size(-1, -1);
@@ -277,6 +296,13 @@ export class Island {
             this.w.target = pill + (lift > 0 ? 14 : lift);
             this.h.target = base + (lift > 0 ? 4 : lift / 2);
         }
+        // Floating, its top edge is the bar's bottom edge. The overview has its search box there, so then it goes into the bar.
+        this.inOverview = inOverview;
+        const floats = this.settings.float && !inOverview;
+        this.y.target = floats ? Main.panel.height / S : 3;
+        // Notifications appear in the same place, so they go below it. Over a fullscreen window they start at the screen's edge.
+        const bar = Main.layoutManager.primaryMonitor?.inFullscreen ? Main.panel.height : 0;
+        Main.messageTray.translation_y = floats ? bar + (this.h.target + 4) * S : 0;
         this._placed = false;
         this._wake();
     }
@@ -644,7 +670,7 @@ export class Island {
         this._cancel('peek');
         if (this.open === 'hover')
             this._setOpen(false);
-        for (const s of [this.w, this.h]) // the menu hangs from where the island is, so finish moving first
+        for (const s of [this.w, this.h, this.y]) // the menu hangs from where the island is, so finish moving first
             Object.assign(s, {value: s.target, speed: 0});
         this._place();
         this.menu?.destroy();
@@ -687,6 +713,11 @@ export class Island {
         if (this._pictureFile())
             pick('Your picture', this.settings.icon === 'file', () => this._setIcon('file'));
         menu.addAction('Choose a picture…', () => this._choosePicture());
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Position'));
+        const float = new PopupMenu.PopupMenuItem('Float below the top bar');
+        float.setOrnament(this.settings.float ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+        float.connect('activate', () => this._setFloat(!this.settings.float));
+        menu.addMenuItem(float);
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         menu.addAction('Open Claude', () => this.openClaude(null));
         menu.connect('open-state-changed', (_m, open) => {
@@ -792,6 +823,9 @@ export class Island {
         Main.sessionMode.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         Main.panel.disconnectObject(this);
+        Main.overview.disconnectObject(this);
+        global.display.disconnectObject(this);
+        Main.messageTray.translation_y = 0;
         this.clockwork.stop();
         this.menu?.destroy();
         Main.ctrlAltTabManager.removeGroup(this.isle);
