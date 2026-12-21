@@ -1,0 +1,754 @@
+// Atoll: one shape in the middle of the top bar that morphs between
+// idle (icon) -> pill (task) -> card (details, or something the user must do).
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+
+const CARD = 384;          // card width
+const KEEP_FINISHED = 900; // seconds a finished task stays in the right-click menu
+const SHOW_DONE = 9;       // seconds a finished task stays in the pill
+const STALE = 300;         // no update for this long: other tasks go first
+const SETTINGS = GLib.build_filenamev([GLib.get_user_config_dir(), 'atoll.json']);
+const CENTER = Clutter.ActorAlign.CENTER;
+
+const now = () => Date.now() / 1000;
+const readJson = path => {
+    try {
+        return JSON.parse(new TextDecoder().decode(GLib.file_get_contents(path)[1]));
+    } catch {
+        return null;
+    }
+};
+const duration = s => s < 60 ? 'less than a minute' : s < 3600 ? `${Math.round(s / 60)} min`
+    : `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`;
+
+// A damped spring; it keeps its speed when the target changes, so interrupted moves stay fluid.
+class Spring {
+    constructor(value) {
+        this.value = this.target = value;
+        this.speed = 0;
+    }
+
+    step(dt) {
+        const damping = this.target < this.value ? 34 : 25;
+        for (let left = Math.min(dt, 0.05); left > 0; left -= 0.004) {
+            const d = Math.min(left, 0.004);
+            this.speed += (-330 * (this.value - this.target) - damping * this.speed) * d;
+            this.value += this.speed * d;
+        }
+        if (Math.abs(this.speed) < 2 && Math.abs(this.value - this.target) < 0.3) {
+            this.value = this.target;
+            this.speed = 0;
+        }
+        return this.value !== this.target;
+    }
+}
+
+export class Island {
+    static async create(ext, dir, version) {
+        const lib = await import(`file://${ext.path}/lib.js?v=${version}`);
+        const {found, errors} = await lib.loadComponents(ext.path, version);
+        return new Island(ext, dir, lib, found, errors);
+    }
+
+    constructor(ext, dir, lib, components, errors) {
+        Object.assign(this, {ext, dir, lib, components, errors});
+        this.settings = {icon: 'atoll', ...readJson(SETTINGS)};
+        this.tasks = [];
+        this.closed = new Set();   // asks the user folded away
+        this.seen = new Set();     // finished tasks the user has looked at
+        this.known = new Map();    // id -> last state, to notice starts and finishes
+        this.pinned = null;        // task chosen in the right-click menu
+        this.canvases = new Set();
+        this.overlays = new Set();
+        this.timers = new Map();
+        this.energy = 0;
+        this.scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+
+        this.css = Gio.File.new_for_path(`${ext.path}/island.css`);
+        St.ThemeContext.get_for_stage(global.stage).get_theme().load_stylesheet(this.css);
+        this._build();
+        this._moveClock();
+        Main.sessionMode.connectObject('updated', () => this._moveClock(), this);
+        Main.layoutManager.connectObject('monitors-changed', () => this._retarget(), this);
+        Main.panel.connectObject('notify::height', () => this._retarget(), this);
+        this._startWatcher();
+        this.refresh();
+        this._every('tick', 1000, () => this.refresh());
+        this._report();
+    }
+
+    // ---- building blocks ----
+    _build() {
+        const panelH = Main.panel.height || 32;
+        this.w = new Spring(20);
+        this.h = new Spring(panelH - 6);
+        this.space = new St.Widget({reactive: false}); // keeps the room free in the panel
+        Main.panel._centerBox.add_child(this.space);
+
+        this.isle = new St.Widget({style_class: 'ci-isle', reactive: true, track_hover: true, clip_to_allocation: true,
+            can_focus: true, accessible_name: 'Claude', layout_manager: new Clutter.FixedLayout()});
+        this.row = new St.BoxLayout({style_class: 'ci-row'});
+        this.icon = this._canvas(this.settings.icon, 20, 20, 'atoll');
+        this.title = new St.Label({style_class: 'ci-title', y_align: CENTER, x_expand: true});
+        this.title.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this.slot = new St.Bin({y_align: CENTER});
+        this.short = new St.Label({style_class: 'ci-short', y_align: CENTER});
+        this.more = new St.Label({style_class: 'ci-more', y_align: CENTER});
+        this.unseen = new St.Widget({style_class: 'ci-unseen', y_align: CENTER, visible: false});
+        for (const a of [this.icon, this.title, this.slot, this.short, this.more, this.unseen])
+            this.row.add_child(a);
+        this.card = new St.BoxLayout({style_class: 'ci-card', orientation: Clutter.Orientation.VERTICAL, visible: false, opacity: 0});
+        this.isle.add_child(this.row);
+        this.isle.add_child(this.card);
+        Main.layoutManager.addTopChrome(this.isle, {trackFullscreen: true});
+
+        this.isle.connect('notify::hover', () => this._hover());
+        this.isle.connect('button-press-event', (_a, ev) => {
+            if (ev.get_button() === Clutter.BUTTON_SECONDARY) {
+                this._openMenu();
+                return Clutter.EVENT_STOP;
+            }
+            this.pressed = ev.get_button() === Clutter.BUTTON_PRIMARY;
+            this._retarget();
+            return Clutter.EVENT_PROPAGATE;
+        });
+        this.isle.connect('button-release-event', (_a, ev) => {
+            const click = this.pressed && ev.get_button() === Clutter.BUTTON_PRIMARY;
+            this.pressed = false;
+            this._retarget();
+            if (click)
+                this.openClaude(this.task);
+            return click ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
+        });
+        this.isle.connect('key-press-event', (_a, ev) => {
+            const key = ev.get_key_symbol();
+            if (key === Clutter.KEY_Return || key === Clutter.KEY_space)
+                this.openClaude(this.task);
+            else if (key === Clutter.KEY_Menu)
+                this._openMenu();
+            else
+                return Clutter.EVENT_PROPAGATE;
+            return Clutter.EVENT_STOP;
+        });
+        Main.ctrlAltTabManager.addGroup(this.isle, 'Claude', 'dialog-information-symbolic');
+
+        this.menuManager = new PopupMenu.PopupMenuManager(this.isle);
+        this.clockwork = new Clutter.Timeline({actor: this.isle, duration: 1000, repeat_count: -1});
+        this.clockwork.connect('new-frame', () => this._frame(this.clockwork.get_delta() / 1000));
+    }
+
+    // A drawing area running one component. Errors switch the component off instead of breaking the island.
+    _canvas(name, w, h, fallback = 'bar') {
+        const S = this.scale;
+        const area = new St.DrawingArea({width: w * S, height: h * S, y_align: CENTER, x_align: CENTER});
+        area.component = name;
+        area.t = 0;
+        area.memory = {};
+        area.connect('repaint', () => {
+            const comp = this.components.get(area.component) ?? this.components.get(fallback);
+            const cr = area.get_context(), [pw, ph] = area.get_surface_size();
+            try {
+                cr.scale(S, S);
+                if (area.seconds) { // overlays stay inside the island's rounded shape
+                    this.lib.k.pill(cr, 0, 0, pw / S, ph / S, Math.min(ph / S / 2, 24));
+                    cr.clip();
+                }
+                comp?.draw(cr, this._drawInfo(area, pw / S, ph / S, comp));
+            } catch (e) {
+                logError(e, `Atoll component ${comp?.name}`);
+                this.components.delete(comp?.name);
+                this.errors[comp?.name] = `${e}`;
+                this._report();
+            } finally {
+                cr.$dispose();
+            }
+        });
+        area.connect('destroy', () => {
+            this.canvases.delete(area);
+            this.overlays.delete(area);
+        });
+        this.canvases.add(area);
+        return area;
+    }
+
+    _drawInfo(area, w, h, comp) {
+        const task = area.task ?? this.task, {k, colors, stateColor} = this.lib;
+        const goal = this._part(task);
+        const icon = comp.kind === 'icon';
+        return {w, h, t: area.t, now: now(), p: goal === null ? null : area.p ??= goal, task: task ?? {}, data: task?.data ?? {},
+            state: task?.state ?? 'idle', energy: this.energy, memory: area.memory, c: colors, k,
+            color: icon && !['action', 'failed'].includes(task?.state) ? colors.clay : stateColor(task?.state)};
+    }
+
+    _part(t) {
+        return !t ? null : t.state !== 'running' ? 1 : typeof t.percent === 'number' ? t.percent / 100 : null;
+    }
+
+    // ---- animation clock: runs only while something moves ----
+    _frame(dt) {
+        const moving = [this.w.step(dt), this.h.step(dt)].some(Boolean) || !this._placed;
+        if (moving)
+            this._place();
+        const busy = this.task?.state === 'running' || this.task?.state === 'action';
+        const goal = busy ? 1 : this.isle.hover || this.twinkle ? 0.8 : 0;
+        this.energy += (goal - this.energy) * (1 - Math.exp(-dt * 6));
+        if (Math.abs(goal - this.energy) < 0.01)
+            this.energy = goal;
+        this.wait = (this.wait ?? 0) + dt;
+        const alive = busy || this.energy > 0;
+        if (this.wait >= 1 / 62) { // 60 drawings a second are plenty, also on faster screens
+            for (const a of this.canvases) {
+                a.t += this.wait;
+                const part = this._part(a.task ?? this.task);
+                a.p = part === null ? undefined : (a.p ?? 0) + (part - (a.p ?? 0)) * (1 - Math.exp(-this.wait * 7));
+                if (a.mapped)
+                    a.queue_repaint();
+                if (a.seconds && a.t > a.seconds)
+                    a.destroy();
+            }
+            this.wait = 0;
+        }
+        if (!moving && !alive && !this.overlays.size)
+            this.clockwork.stop();
+    }
+
+    _wake() {
+        if (!St.Settings.get().enable_animations) {
+            for (const s of [this.w, this.h])
+                Object.assign(s, {value: s.target, speed: 0});
+            this._place();
+        }
+        if (!this.clockwork.is_playing())
+            this.clockwork.start();
+    }
+
+    _place() {
+        const m = Main.layoutManager.primaryMonitor;
+        if (!m)
+            return;
+        this._placed = true;
+        const S = this.scale, w = 2 * Math.round(this.w.value * S / 2), h = Math.round(this.h.value * S);
+        this.isle.set_size(w, h);
+        this.isle.set_position(m.x + Math.round((m.width - w) / 2), m.y + 3 * S);
+        this.isle.style = `border-radius: ${Math.round(Math.min(h / S / 2, 24))}px;`;
+        const rw = this.rowW * S, rh = this.rowH * S;
+        this.row.set_size(rw, rh);
+        // The icon stays near the left edge while the shape grows or shrinks, so the text is uncovered from there.
+        this.row.set_position(Math.round(Math.max(12 * S, Math.min(20 * S, (w - rw) / 2))), Math.round(Math.max(0, Math.min(6 * S, (h - rh) / 2))) - S);
+        this.card.set_width(CARD * S);
+        this.card.set_position(Math.round((w - CARD * S) / 2), rh + 8 * S);
+        for (const o of this.overlays)
+            o.set_size(w, h);
+    }
+
+    // Works out how big the island should be now, and lets the springs take it there.
+    _retarget() {
+        const S = this.scale, base = Main.panel.height / S - 6, t = this.task;
+        this.rowH = Math.min(base, 28);
+        this.row.set_size(-1, -1);
+        if (t?.state === 'running')
+            this.slot.visible = true;
+        const natural = this.row.get_preferred_width(-1)[1] / S;
+        const pill = t || this.unseen.visible ? Math.ceil(natural) + 24 : 46;
+        this.rowW = this.open ? CARD - 36 : t || this.unseen.visible ? pill - 24 : 20;
+        if (this.open && this.drawnBelow)
+            this.slot.visible = false;
+        this.space.set_width((pill + 8) * S);
+        const lift = this.pressed ? -4 : this.isle.hover ? 1 : 0;
+        if (this.open) {
+            this.w.target = CARD;
+            this.h.target = this.rowH + 8 + this.card.get_preferred_height(CARD * S)[1] / S;
+        } else {
+            this.w.target = pill + (lift > 0 ? 14 : lift);
+            this.h.target = base + (lift > 0 ? 4 : lift / 2);
+        }
+        this._placed = false;
+        this._wake();
+    }
+
+    // ---- which task is shown ----
+    changed() {
+        this._after('change', 60, () => this.refresh());
+    }
+
+    _read() {
+        const tasks = [], n = now();
+        let dir;
+        try {
+            dir = GLib.Dir.open(this.dir, 0);
+        } catch {
+            return tasks;
+        }
+        for (let f = dir.read_name(); f !== null; f = dir.read_name()) {
+            const t = f.endsWith('.json') && !f.startsWith('.') ? readJson(`${this.dir}/${f}`) : null;
+            if (t?.id && (['running', 'action'].includes(t.state) || n - t.updated < KEEP_FINISHED))
+                tasks.push(t);
+        }
+        dir.close();
+        // A task reported by a script says more than "that conversation is busy", so it replaces it.
+        const covered = new Set(tasks.filter(t => t.source !== 'claude' && t.state === 'running' && n - t.updated < STALE).map(t => t.session));
+        return tasks.filter(t => t.source !== 'claude' || t.state === 'action' || !covered.has(t.session))
+            .sort((a, b) => b.started - a.started);
+    }
+
+    _rank(t) {
+        const age = now() - t.updated;
+        if (t.state === 'action')
+            return t.nonce ? 0 : 1;
+        if (t.id === this.pinned && (t.state === 'running' || now() - this.pinnedAt < SHOW_DONE))
+            return 2;
+        if (t.state === 'running')
+            return t.source === 'claude' ? 5 : age > STALE ? 6 : 4;
+        return age < SHOW_DONE && !this.seen.has(this._key(t)) ? t.state === 'failed' ? 2.5 : 3 : 9;
+    }
+
+    _key(t) {
+        return `${t.id}@${t.updated}`;
+    }
+
+    refresh() {
+        this.tasks = this._read();
+        const pin = this.tasks.find(t => t.id === this.pinned);
+        if (!pin || (pin.state !== 'running' && now() - this.pinnedAt > SHOW_DONE))
+            this.pinned = null;
+        const best = this.tasks.map(t => [this._rank(t), t]).sort((a, b) => a[0] - b[0])[0];
+        const task = best && best[0] < 9 ? best[1] : null;
+        for (const t of this.tasks) {
+            const before = this.known.get(t.id);
+            this.known.set(t.id, t.state);
+            if (this.started && t === task && t.state !== before) {
+                if (t.state === 'done')
+                    this.play('confetti');
+                else if (t.state === 'running')
+                    this.play('sweep');
+                else
+                    this._shake();
+            }
+        }
+        for (const id of this.known.keys()) {
+            if (!this.tasks.some(t => t.id === id))
+                this.known.delete(id);
+        }
+        this.started = true;
+        this._show(task);
+    }
+
+    _shorts(t) {
+        if (t.state !== 'running')
+            return {done: 'Done', failed: 'Stopped', action: 'Your turn'}[t.state];
+        if (typeof t.percent === 'number')
+            return `${Math.floor(t.percent)}%`;
+        return t.steps ? `${t.steps.done}/${t.steps.total}` : '';
+    }
+
+    _visual(t) {
+        const wanted = t.show && this.components.get(t.show)?.kind === 'visual' ? t.show : null;
+        return wanted ?? (typeof t.percent === 'number' ? 'bar' : t.steps ? 'steps' : 'wave');
+    }
+
+    _show(t) {
+        const switched = t?.id !== this.task?.id;
+        this.task = t;
+        const finished = this.tasks.filter(x => ['done', 'failed'].includes(x.state) && x.source !== 'claude' && !this.seen.has(this._key(x)));
+        this.unseen.visible = !t && finished.length > 0;
+        this.unseen.style_class = `ci-unseen ${finished.some(x => x.state === 'failed') ? 'failed' : ''}`;
+        this.isle.remove_style_class_name('action');
+        this.isle.remove_style_class_name('done');
+        this.isle.remove_style_class_name('failed');
+        for (const a of [this.title, this.slot, this.short])
+            a.visible = !!t;
+        const others = this.tasks.filter(x => x.id !== t?.id && ['running', 'action'].includes(x.state)).length;
+        this.more.visible = !!t && others > 0;
+        this.more.text = `+${others}`;
+        if (!t)
+            this.title.text = this.title.wanted = '';
+        if (t) {
+            if (t.state !== 'running')
+                this.isle.add_style_class_name(t.state);
+            this._roll(this.title, t.title);
+            this._roll(this.short, this._shorts(t));
+            this.short.visible = !!this.short.text;
+            const visual = t.state === 'running' ? this._visual(t) : null;
+            if (visual !== this.slot.child?.component || switched) {
+                this.slot.child?.destroy();
+                if (visual) {
+                    this.slot.child = this._canvas(visual, this.components.get(visual)?.width ?? 64, Math.min(26, Main.panel.height / this.scale - 6));
+                    this.slot.child.set({opacity: 0, scale_x: 0.6, scale_y: 0.6});
+                    this.slot.child.set_pivot_point(0.5, 0.5);
+                    this.slot.child.ease({opacity: 255, scale_x: 1, scale_y: 1, duration: 320, mode: Clutter.AnimationMode.EASE_OUT_BACK});
+                }
+            }
+            this.slot.visible = !!visual;
+            this.drawnBelow = !!this.components.get(visual)?.card; // the open card shows it larger
+        }
+        this.isle.accessible_name = t ? `Claude: ${t.title}, ${this._shorts(t) || 'working'}` : 'Claude';
+
+        const asks = t?.nonce && t.state === 'action' && !this.closed.has(t.nonce);
+        if (asks)
+            this._setOpen(true, 'ask');
+        else if (this.open === 'ask' || !this._cardTasks().length)
+            this._setOpen(false);
+        if (this.open)
+            this._fillCard();
+        this._retarget();
+        this._twinkling(!t);
+    }
+
+    // Text changes roll upwards instead of jumping.
+    _roll(label, text = '') {
+        if (label.wanted === text)
+            return;
+        const first = !label.text || !label.visible || !this.task;
+        label.wanted = text;
+        if (first || label === this.short) {
+            label.text = text;
+            return;
+        }
+        label.ease({opacity: 0, translation_y: -7, duration: 110, mode: Clutter.AnimationMode.EASE_IN_QUAD, onComplete: () => {
+            label.text = label.wanted;
+            label.translation_y = 8;
+            label.ease({opacity: 255, translation_y: 0, duration: 220, mode: Clutter.AnimationMode.EASE_OUT_BACK});
+            this._retarget();
+        }});
+    }
+
+    _twinkling(idle) {
+        if (idle === this.timers.has('twinkle'))
+            return;
+        if (!idle) {
+            this._cancel('twinkle');
+            return;
+        }
+        this._every('twinkle', 14000, () => {
+            this.twinkle = true;
+            this._wake();
+            this._after('twinkle-end', 1300, () => (this.twinkle = false));
+        });
+    }
+
+    // ---- the card ----
+    _cardTasks() {
+        return this.task ? [this.task] : this.tasks.filter(t => ['done', 'failed'].includes(t.state) && t.source !== 'claude').slice(0, 3);
+    }
+
+    _setOpen(open, why = true) {
+        open = open ? why : false;
+        if (this.open === open)
+            return;
+        this.open = open;
+        this.card.remove_all_transitions();
+        if (open) {
+            this.cardKey = null;
+            this._fillCard();
+            this.card.show();
+            this.card.ease({opacity: 255, duration: 260, delay: 70, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+        } else {
+            this.card.ease({opacity: 0, duration: 110, mode: Clutter.AnimationMode.EASE_OUT_QUAD, onComplete: () => this.card.hide()});
+        }
+        this._retarget();
+    }
+
+    _times(t) {
+        const n = now();
+        if (t.state !== 'running')
+            return t.state === 'action' ? '' : `${t.state === 'done' ? 'Finished' : 'Stopped'} ${n - t.updated < 60 ? 'just now' : `${duration(n - t.updated)} ago`}`;
+        const parts = [`Running for ${duration(n - t.started)}`];
+        if (t.eta_seconds)
+            parts.push(`about ${duration(Math.max(0, t.eta_seconds - (n - t.updated)))} left`);
+        if (t.source !== 'claude' && n - t.updated > STALE)
+            parts.push(`no news for ${duration(n - t.updated)}, it may have stopped`);
+        return parts.join(', ');
+    }
+
+    _fillCard() {
+        const list = this._cardTasks();
+        const others = this.task ? this.tasks.filter(x => x.id !== this.task.id && ['running', 'action'].includes(x.state)) : [];
+        const key = JSON.stringify([list.map(t => [t.id, t.title, t.detail, t.state, t.show, t.steps, t.nonce, t.buttons, t.percent === null]), others.map(t => t.title)]);
+        if (key !== this.cardKey) {
+            this.cardKey = key;
+            this.card.destroy_all_children();
+            this.times = [];
+            for (const t of list)
+                this._cardFor(t);
+            if (others.length)
+                this._text(`Also running: ${others.map(t => t.title).join(', ')}. Right-click to switch.`, 'ci-dim');
+        }
+        for (const [label, id] of this.times) {
+            const t = list.find(x => x.id === id);
+            label.text = this._times(t);
+            label.visible = !!label.text;
+        }
+        for (const a of this.card.get_children())
+            a.task &&= list.find(x => x.id === a.task.id);
+    }
+
+    _text(text, style = 'ci-line') {
+        const label = new St.Label({style_class: style, text});
+        label.clutter_text.set({line_wrap: true, line_wrap_mode: Pango.WrapMode.WORD_CHAR, ellipsize: Pango.EllipsizeMode.NONE});
+        this.card.add_child(label);
+        return label;
+    }
+
+    _cardFor(t) {
+        if (!this.task || t.title.length > 24)
+            this._text(t.title, 'ci-step now');
+        if (t.state === 'running') {
+            const visual = this._visual(t), tall = this.components.get(visual)?.card;
+            if (tall) {
+                const area = this._canvas(visual, CARD - 36, tall);
+                area.task = t;
+                this.card.add_child(area);
+            }
+        }
+        for (const line of (t.detail || '').split('\n').filter(Boolean).slice(0, 12))
+            this._text(line);
+        const items = t.steps?.items ?? [];
+        const at = Math.max(0, Math.min(items.length - 6, items.findIndex(s => s.state !== 'done') - 2));
+        for (const s of items.slice(at, at + 6))
+            this._text(`${{done: '✓', now: '✱'}[s.state] ?? '○'}  ${s.text}`, `ci-step ${s.state}`);
+        this.times.push([this._text('', 'ci-dim'), t.id]);
+        if (t.state === 'action' && t.nonce) {
+            const row = new St.BoxLayout({style_class: 'ci-buttons'});
+            const add = (label, main, act) => {
+                const b = new St.Button({style_class: `ci-btn ${main ? 'main' : ''}`, label, x_expand: true, can_focus: true, reactive: true});
+                // Handled here so that the press never reaches the island underneath, which would open Claude.
+                b.connect('button-press-event', () => Clutter.EVENT_STOP);
+                b.connect('button-release-event', () => (act(), Clutter.EVENT_STOP));
+                b.connect('key-press-event', (_b, ev) => {
+                    if (![Clutter.KEY_Return, Clutter.KEY_space].includes(ev.get_key_symbol()))
+                        return Clutter.EVENT_PROPAGATE;
+                    act();
+                    return Clutter.EVENT_STOP;
+                });
+                row.add_child(b);
+            };
+            (t.buttons ?? []).forEach((b, i) => add(b.label, i === 0, () => {
+                GLib.file_set_contents(`${this.dir}/${t.id}.answer`, JSON.stringify({nonce: t.nonce, key: b.key}));
+                this._fold(t);
+            }));
+            add('Hide', false, () => this._fold(t));
+            this.card.add_child(row);
+        }
+    }
+
+    _fold(t) {
+        this.closed.add(t.nonce);
+        // Not inside the button's own event: closing destroys that button.
+        this._after('fold', 1, () => this.refresh());
+    }
+
+    // ---- interaction ----
+    _hover() {
+        this._cancel('peek');
+        if (this.isle.hover) {
+            if (!this.menu?.isOpen) {
+                this._after('peek', 550, () => {
+                    if (!this._cardTasks().length)
+                        return;
+                    if (this.task?.nonce)
+                        this.closed.delete(this.task.nonce);
+                    this._setOpen(true, this.task?.nonce && this.task.state === 'action' ? 'ask' : 'hover');
+                    this._cardTasks().forEach(t => this.seen.add(this._key(t)));
+                });
+            }
+        } else {
+            this.pressed = false;
+            if (this.open === 'hover')
+                this._after('peek', 220, () => (this._setOpen(false), this.refresh()));
+        }
+        this._retarget();
+    }
+
+    _shake() {
+        this.isle.remove_transition('translation_x');
+        const t = Clutter.KeyframeTransition.new('translation_x');
+        t.set({duration: 420, removeOnComplete: true, remove_on_complete: true});
+        t.set_from(0);
+        t.set_to(0);
+        t.set_key_frames([0.2, 0.4, 0.6, 0.8]);
+        t.set_values([-7, 6, -4, 2]);
+        if (St.Settings.get().enable_animations)
+            this.isle.add_transition('translation_x', t);
+    }
+
+    play(name) {
+        const comp = this.components.get(name);
+        if (comp?.kind !== 'overlay' || !St.Settings.get().enable_animations)
+            return false;
+        const area = this._canvas(name, 10, 10);
+        area.seconds = comp.seconds ?? 1;
+        this.overlays.add(area);
+        this.isle.add_child(area);
+        this._placed = false;
+        this._wake();
+        return true;
+    }
+
+    command(c) {
+        if (c.cmd === 'play')
+            this._report({played: this.play(c.name) ? c.name : null, nonce: c.nonce});
+        else if (c.cmd === 'pin') {
+            this._pin(c.name || null);
+        }
+    }
+
+    // A running task stays pinned until it ends; a finished one is only shown for a moment.
+    _pin(id) {
+        this.pinned = id;
+        this.pinnedAt = now();
+        this.refresh();
+    }
+
+    openClaude(task) {
+        const app = Shell.AppSystem.get_default().lookup_app('com.anthropic.Claude.desktop');
+        if (!app)
+            return;
+        const uri = task?.host ? `claude://code/continue?session=${encodeURIComponent(task.host)}&source=desktop_action`
+            : 'claude://code/main-window?source=desktop_action';
+        if (app.get_windows().length)
+            app.activate(); // brings the window forward at once; the link then opens the conversation
+        try {
+            app.app_info.launch_uris([uri], global.create_app_launch_context(0, -1));
+        } catch (e) {
+            logError(e, 'Atoll');
+            app.activate();
+        }
+        if (task && task.state !== 'running')
+            this.seen.add(this._key(task));
+        if (this.open === 'hover')
+            this._setOpen(false);
+    }
+
+    _openMenu() {
+        this._cancel('peek');
+        if (this.open === 'hover')
+            this._setOpen(false);
+        for (const s of [this.w, this.h]) // the menu hangs from where the island is, so finish moving first
+            Object.assign(s, {value: s.target, speed: 0});
+        this._place();
+        this.menu?.destroy();
+        const menu = this.menu = new PopupMenu.PopupMenu(this.isle, 0.5, St.Side.TOP);
+        this.menuManager.addMenu(menu);
+        Main.uiGroup.add_child(menu.actor);
+        menu.actor.hide();
+        const pick = (text, on, act) => {
+            const item = new PopupMenu.PopupMenuItem(text);
+            item.setOrnament(on ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE);
+            item.connect('activate', act);
+            menu.addMenuItem(item);
+        };
+        const live = this.tasks.filter(t => ['running', 'action'].includes(t.state));
+        const old = this.tasks.filter(t => !live.includes(t) && t.source !== 'claude');
+        const choose = id => () => {
+            this._pin(id);
+        };
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem(live.length ? 'Show on the island' : 'Claude is not working on anything'));
+        for (const t of live)
+            pick(`${t.title}${this._shorts(t) ? `  ·  ${this._shorts(t)}` : ''}`, t.id === this.pinned, choose(t.id));
+        if (live.length)
+            pick('Choose for me', !this.pinned, choose(null));
+        if (old.length) {
+            menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Finished'));
+            for (const t of old.slice(0, 5))
+                pick(`${t.title}  ·  ${this._shorts(t)}`, t.id === this.pinned, choose(t.id));
+            menu.addAction('Clear finished', () => {
+                for (const t of old)
+                    GLib.unlink(`${this.dir}/${t.id}.json`);
+                this.refresh();
+            });
+        }
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Icon'));
+        for (const c of this.components.values()) {
+            if (c.kind !== 'icon')
+                continue;
+            pick(c.name[0].toUpperCase() + c.name.slice(1), this.settings.icon === c.name, () => {
+                this.settings.icon = this.icon.component = c.name;
+                GLib.file_set_contents(SETTINGS, JSON.stringify(this.settings));
+                this.icon.queue_repaint();
+            });
+        }
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        menu.addAction('Open Claude', () => this.openClaude(null));
+        menu.connect('open-state-changed', (_m, open) => {
+            if (!open)
+                this._hover();
+        });
+        menu.open();
+    }
+
+    // ---- the date and time move to the left ----
+    _moveClock() {
+        const clock = Main.panel.statusArea.dateMenu?.container;
+        if (clock?.get_parent() === Main.panel._centerBox) {
+            Main.panel._centerBox.remove_child(clock);
+            Main.panel._leftBox.add_child(clock);
+        }
+    }
+
+    _restoreClock() {
+        const clock = Main.panel.statusArea.dateMenu?.container;
+        if (clock?.get_parent() === Main.panel._leftBox) {
+            Main.panel._leftBox.remove_child(clock);
+            Main.panel._centerBox.insert_child_at_index(clock, 0);
+        }
+    }
+
+    // ---- the helper that notices what Claude is doing ----
+    _startWatcher() {
+        try {
+            this.watcher = Gio.Subprocess.new(['python3', `${this.ext.path}/watch-claude.py`, this.dir],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE | Gio.SubprocessFlags.STDIN_PIPE);
+        } catch (e) {
+            logError(e, 'Atoll');
+        }
+    }
+
+    _report(extra = {}) {
+        this.ext.report({ok: true, components: [...this.components.values()].map(({name, kind, about}) => ({name, kind, about})), errors: this.errors, ...extra});
+    }
+
+    _every(name, ms, act) {
+        this._cancel(name);
+        this.timers.set(name, GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => (act(), GLib.SOURCE_CONTINUE)));
+    }
+
+    _after(name, ms, act) {
+        this._cancel(name);
+        this.timers.set(name, GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            this.timers.delete(name);
+            act();
+            return GLib.SOURCE_REMOVE;
+        }));
+    }
+
+    _cancel(name) {
+        if (this.timers.has(name))
+            GLib.source_remove(this.timers.get(name));
+        this.timers.delete(name);
+    }
+
+    destroy() {
+        for (const name of [...this.timers.keys()])
+            this._cancel(name);
+        this.watcher?.force_exit();
+        Main.sessionMode.disconnectObject(this);
+        Main.layoutManager.disconnectObject(this);
+        Main.panel.disconnectObject(this);
+        this.clockwork.stop();
+        this.menu?.destroy();
+        Main.ctrlAltTabManager.removeGroup(this.isle);
+        for (const a of [this.title, this.card, this.isle])
+            a.remove_all_transitions();
+        Main.layoutManager.removeChrome(this.isle);
+        this.isle.destroy();
+        this.space.destroy();
+        this._restoreClock();
+        St.ThemeContext.get_for_stage(global.stage).get_theme().unload_stylesheet(this.css);
+    }
+}

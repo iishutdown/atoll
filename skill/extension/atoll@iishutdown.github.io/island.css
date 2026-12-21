@@ -1,0 +1,20 @@
+.ci-isle { background-color: #262421; border: 1px solid rgba(250,249,245,0.13); color: #faf9f5; }
+.ci-isle.action { border-color: rgba(234,182,78,0.85); }
+.ci-isle.failed { border-color: rgba(229,105,91,0.8); }
+.ci-isle.done { border-color: rgba(143,191,127,0.7); }
+.ci-row { spacing: 8px; }
+.ci-title { font-weight: 600; font-size: 10pt; max-width: 250px; }
+.ci-short { font-weight: 600; font-size: 10pt; color: #e9e6dc; }
+.ci-more { font-weight: 700; font-size: 8pt; color: #d6d2c6; background-color: #45413a; border-radius: 8px; padding: 1px 6px; }
+.ci-unseen { background-color: #8fbf7f; border-radius: 4px; width: 7px; height: 7px; }
+.ci-unseen.failed { background-color: #e5695b; }
+.ci-card { spacing: 7px; padding: 4px 18px 16px 18px; }
+.ci-line { color: #e2dfd5; font-size: 10pt; }
+.ci-dim { color: #b5b1a5; font-size: 9.5pt; }
+.ci-step { font-size: 9.5pt; color: #b5b1a5; }
+.ci-step.now { color: #faf9f5; font-weight: 600; }
+.ci-buttons { spacing: 9px; padding-top: 6px; }
+.ci-btn { border-radius: 14px; padding: 7px 14px; background-color: #45413a; color: #faf9f5; font-weight: 600; transition-duration: 120ms; }
+.ci-btn:hover, .ci-btn:focus { background-color: #5a554c; }
+.ci-btn.main { background-color: #d97757; color: #1f1e1d; }
+.ci-btn.main:hover, .ci-btn.main:focus { background-color: #f0a988; }

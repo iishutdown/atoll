@@ -1,0 +1,103 @@
+---
+name: atoll
+description: Use when starting, or already running, any task on this Linux PC that will take longer than about a minute (copying or verifying files, backups, downloads, builds, installs, video encoding, imports, long scripts), when a running task needs the user to act or choose, when the user asks to see progress, or when changing or adding an animation, icon or component of the Atoll island in the GNOME top bar.
+---
+
+# Atoll, the island in the top bar
+
+A pill in the middle of the user's top bar (the date and time sit on the left). It is always there:
+
+| State | What the user sees |
+|---|---|
+| Nothing running | A small pill with its icon. A green or red dot means a task ended while they were away. |
+| A conversation is working | Its title, the current step and its checklist. **This is automatic**: no agent has to do anything. |
+| A task you report | Title, animation and percentage, in place of the automatic entry for your conversation. |
+| You need the user | It turns amber and opens with the instructions and buttons. |
+
+Hovering makes it grow slightly, and staying on it opens the details. A click opens Claude at that conversation. A right-click chooses which running task is shown, and the icon.
+
+Your part: report every task longer than about a minute that has something to measure, and ask through the island when the user must act.
+
+`ATOLL="python3 $HOME/.claude/skills/atoll/scripts/atoll.py"`
+
+| When | Command |
+|---|---|
+| Start, and every few seconds | `$ATOLL set ID --title "Copying your photos" --percent 42 --eta 900 --detail "790 of 1,870 files"` |
+| Known steps, no percentage | `$ATOLL set ID --title "Setting up the app" --steps 2/6 --detail "Installing the database"` |
+| Amount unknown | `set` without `--percent` and `--steps` |
+| Finished and checked | `$ATOLL done ID --detail "27,391 photos copied"` |
+| Failed or stopped | `$ATOLL fail ID --detail "The drive disconnected. Plug it back in."` |
+| The user must act or choose | `$ATOLL ask ID --title "Photos copied" --detail "1. Unplug PHOTOS.\n2. Plug in the other drive." --button done="I've done it"` |
+| Remove | `$ATOLL clear ID` |
+
+- `ID` is one short name per task, such as `photo-copy`. Several tasks can run at once.
+- `--title` says the task in the user's words, in under 30 characters so that it fits. `--detail` (newlines allowed) shows in the open card: what is happening now, how much is done, and anything the user must do or avoid.
+- `--percent`, `--steps` and `--eta` (seconds) come from something measured, such as files or bytes done. Send them with every `set`: left out, they are cleared. The other fields keep their last value.
+- Always end with `done` or `fail`, and `done` only after the check that proves it.
+
+## Choosing the animation
+
+Leave `--show` out for the normal choice: `bar` with a percentage, `steps` with steps, `wave` otherwise. Add `--show NAME` when another one tells the user more:
+
+| Task | `--show` | `--data` (JSON) |
+|---|---|---|
+| Copy, backup, upload, download | `transfer` | `{"from":"Laptop","to":"PHOTOS"}` |
+| Speed or temperature over time | `graph` | `{"values":[12,40,38],"unit":"MB/s"}`, the last 20 to 60 values each time |
+| A growing total | `counter` | `{"value":1204,"unit":"photos"}` |
+| The time left matters most | `countdown` | none, but needs `--eta` |
+| Searching, checking, verifying | `scan` | |
+| Building, writing code, scripts | `code` | |
+| Waiting for a service | `dots` | |
+| Little room | `ring` | |
+
+To show the user what the island can do, run `python3 ~/.claude/skills/atoll/scripts/demo.py` in the background: a 2 minute tour with made-up tasks.
+
+`$ATOLL components` lists everything that exists now, including what other agents added. `$ATOLL play confetti` plays an overlay once; confetti already plays by itself on `done`.
+
+## When the user has to do something
+
+Use `ask` every time a task waits on the user, including when it finishes and the next step is theirs. It blocks until they answer, so run it in the background. It prints the `key` of the clicked button, `auto` if the `--until` command succeeded, or `timeout`/`cleared` with exit code 1.
+
+```bash
+# Closes by itself as soon as the new drive is really there
+answer=$($ATOLL ask swap-drive --title "Photos copied" \
+  --detail "1. Unplug PHOTOS. It is safe to remove.
+2. Plug in the other drive." \
+  --button later=Later --until "test -e /dev/disk/by-label/USB")
+```
+
+- Title: what happened or what is needed, in a few words. Detail: the steps, one per line, numbered when there are several, starting with the verb.
+- Use `--until` when the computer can detect that the step is done. Otherwise give a button such as `done="I've done it"`. Use at most two buttons, the main one first; the island adds "Hide" itself.
+- Check that an action is safe before asking for it: eject a drive first, then ask the user to unplug it.
+- Say the same thing in the chat, because the user may be away from the PC.
+- A click answers only the question on the island. Deleting, formatting, spending money, sending something or logging out needs the user's yes in the chat, and Claude's own permission prompts stay where they are.
+
+## Pattern
+
+Have the script that does the work report its own progress. For a command you can't change, run a feeder beside it:
+
+```bash
+ATOLL="python3 $HOME/.claude/skills/atoll/scripts/atoll.py"
+# (rsync's own progress output is buffered when piped, so count the files instead)
+rsync -a "$SRC/" "$DST/" & job=$!
+total=$(find "$SRC" -type f | wc -l)
+while kill -0 $job 2>/dev/null; do
+  n=$(find "$DST" -type f | wc -l)
+  $ATOLL set copy --title "Copying files" --percent $((100 * n / total)) --detail "$n of $total files" \
+    --show transfer --data '{"from":"Laptop","to":"PHOTOS"}'
+  sleep 3
+done
+wait $job && $ATOLL done copy --detail "$total files copied" || $ATOLL fail copy --detail "The copy stopped with an error"
+```
+
+## Adding an animation, or changing the island
+
+When no component shows the information well, make one. Read [references/extending.md](references/extending.md): one small file with one `draw` function, a preview picture to check it, and `$ATOLL reload` to load it live. Then add its row to the table above, so that the next agent uses it.
+
+## Setup and limits
+
+- `bash ~/.claude/skills/atoll/scripts/install.sh` installs the GNOME extension (once per PC). GNOME loads it at the next login. Never log the user out to load it. Until then a tray icon stands in, and `ask` shows a desktop notification with the same buttons.
+- It shows conversations that run on this PC. Cloud conversations do not appear.
+- If the island is missing, run `gnome-extensions info atoll@iishutdown.github.io`, then read `$XDG_RUNTIME_DIR/atoll/.island-status` for the loading error.
+- After a GNOME upgrade, add the new version to `shell-version` in `extension/atoll@iishutdown.github.io/metadata.json` and run the installer again.
+- Leave the user's other extensions alone: never change the `enabled-extensions` list except through the installer, which only adds this one.

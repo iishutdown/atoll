@@ -1,0 +1,8 @@
+{
+  "uuid": "atoll@iishutdown.github.io",
+  "name": "Atoll",
+  "description": "A living island in the middle of the top bar. Shows what your coding agent is doing, the progress of long tasks, and what needs you.",
+  "url": "https://github.com/iishutdown/atoll",
+  "shell-version": ["50"],
+  "version-name": "1.0"
+}
