@@ -24,11 +24,31 @@ Fields you leave out keep their last value, except percent, eta and steps.
 import argparse, json, os, re, secrets, shutil, subprocess, sys, time
 HERE = os.path.dirname(os.path.realpath(__file__))
 SESSION, HOST = os.environ.get('CLAUDE_CODE_SESSION_ID'), os.environ.get('CLAUDE_CODE_HOST_SESSION_ID')
-DIR = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}', 'atoll')
+WINDOWS = os.name == 'nt'  # Windows has its own island (bin/atoll-island.exe); the task files and commands are the same
+if WINDOWS:
+    DIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~/AppData/Local'), 'atoll', 'run')
+    ISLAND_EXE = os.path.join(HERE, '..', 'bin', 'atoll-island.exe')
+else:
+    DIR = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}', 'atoll')
+
+def pid_alive(pid):
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h: return False
+    code = ctypes.c_ulong()
+    ok = k.GetExitCodeProcess(h, ctypes.byref(code)); k.CloseHandle(h)
+    return bool(ok) and code.value == 259  # STILL_ACTIVE
 
 def extension_active():
+    if WINDOWS:
+        pid = status().get('pid')
+        return bool(pid) and pid_alive(pid)
     r = subprocess.run(['gnome-extensions', 'info', 'atoll@iishutdown.github.io'], capture_output=True, text=True)
     return 'State: ACTIVE' in r.stdout
+
+NOT_RUNNING = ('The island is not running. Start it: ' + (ISLAND_EXE if WINDOWS else
+               'it loads at the next login; check: gnome-extensions info atoll@iishutdown.github.io'))
 
 EXT = os.path.join(HERE, '..', 'extension', 'atoll@iishutdown.github.io')
 INSTALLED = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'gnome-shell/extensions/atoll@iishutdown.github.io')
@@ -42,16 +62,24 @@ def island_running():
 
 def command(cmd, name=None):
     """Send a command to the island and return its next status report."""
-    if not island_running(): sys.exit('The island is not running. It loads at the next login; check: gnome-extensions info atoll@iishutdown.github.io')
+    if not island_running(): sys.exit(NOT_RUNNING)
     before, nonce = status(), secrets.token_hex(8)
     write(os.path.join(DIR, '.command'), {'cmd': cmd, 'name': name, 'nonce': nonce})
     for _ in range(50):
         time.sleep(0.1)
         after = status()
         if after and after != before: return after
-    sys.exit('The island did not answer within 5 seconds. See: journalctl --user -b _COMM=gnome-shell | tail -50')
+    sys.exit('The island did not answer within 5 seconds.' + ('' if WINDOWS else ' See: journalctl --user -b _COMM=gnome-shell | tail -50'))
 
 def reload():
+    if WINDOWS:  # the Windows island reads the skill's own files, so there is nothing to copy
+        start_tray()
+        if not wait_for_island(): sys.exit(NOT_RUNNING)
+        s = command('reload')
+        if not s.get('ok'): sys.exit(f"The island failed to load: {s.get('error')}")
+        print('Loaded:', ', '.join(c['name'] for c in s['components']))
+        if s.get('errors'): sys.exit('\n'.join(f'{k}: {v}' for k, v in s['errors'].items()))
+        return
     shutil.copytree(EXT, INSTALLED, dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__'))
     for f in os.listdir(os.path.join(INSTALLED, 'components')):
         if not os.path.exists(os.path.join(EXT, 'components', f)): os.remove(os.path.join(INSTALLED, 'components', f))
@@ -67,13 +95,24 @@ def components():
         print(f"{f[:-3]:<11}{(m and m[2]) or 'visual':<9}{m[1].replace(chr(92), '') if m else '(no about text)'}")
 
 def start_tray():
-    """The extension only loads at login; until then a tray item shows the bar (tray.py keeps one copy)."""
+    """The extension only loads at login; until then a tray item shows the bar (tray.py keeps one copy).
+    On Windows: starts the island itself when it is not running (it keeps one copy)."""
+    if WINDOWS:
+        if not extension_active() and os.path.isfile(ISLAND_EXE):
+            subprocess.Popen([ISLAND_EXE], creationflags=0x00000008 | 0x00000200, close_fds=True,  # detached, own group
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
     if not extension_active():
         subprocess.Popen([sys.executable, os.path.join(HERE, 'tray.py')], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+def wait_for_island(seconds=5):
+    for _ in range(int(seconds * 10)):
+        if island_running(): return True
+        time.sleep(0.1)
+    return False
+
 def ask(a, path):
-    from gi.repository import Gio, GLib
     buttons = [dict(zip(('key', 'label'), b.split('=', 1))) for b in a.button]
     if any('label' not in b for b in buttons): sys.exit('--button must look like key=Label')
     if not buttons and not a.until: sys.exit('ask needs a --button or an --until condition, or it can never end')
@@ -82,7 +121,11 @@ def ask(a, path):
                  'eta_seconds': None, 'started': now, 'updated': now, 'nonce': nonce, 'buttons': buttons,
                  'session': SESSION, 'host': HOST})
     clicked = []; nid = None; bus = None
-    if not extension_active():  # until the next login: a normal desktop notification with the same buttons
+    if WINDOWS:
+        start_tray()
+        if not wait_for_island(): sys.exit(NOT_RUNNING)
+    elif not extension_active():  # until the next login: a normal desktop notification with the same buttons
+        from gi.repository import Gio, GLib
         start_tray()
         bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         N = ('org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications')
@@ -90,9 +133,11 @@ def ask(a, path):
         nid = bus.call_sync(*N, 'Notify', GLib.Variant('(susssasa{sv}i)', ('Task progress', 0, 'dialog-information', a.title or a.id, esc(a.detail or ''),
             [x for b in buttons for x in (b['key'], b['label'])], {'urgency': GLib.Variant('y', 2)}, 0)), None, 0, -1, None).unpack()[0]
         bus.signal_subscribe(N[0], N[2], 'ActionInvoked', N[1], None, 0, lambda *x: clicked.append(x[5][1]) if x[5][0] == nid else None)
-    result = None; ctx = GLib.MainContext.default(); last = 0
+    result = None; last = 0
     while result is None:
-        while ctx.pending(): ctx.iteration(False)
+        if bus is not None:
+            ctx = GLib.MainContext.default()
+            while ctx.pending(): ctx.iteration(False)
         if clicked and clicked[0] in [b['key'] for b in buttons]: result = clicked[0]
         try:
             d = json.load(open(answer))

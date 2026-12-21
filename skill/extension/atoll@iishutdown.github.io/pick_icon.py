@@ -13,9 +13,14 @@ The island's right-click menu calls this with --choose; atoll.py calls it for `a
 import hashlib, json, os, re, secrets, shutil, sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-CONFIG = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'atoll.json')
-ICONS = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'atoll', 'icons')
-RUNTIME = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}', 'atoll')
+if os.name == 'nt':  # the same places as the Windows island (windows/src/paths.rs)
+    LOCAL = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~/AppData/Local'), 'atoll')
+    CONFIG = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/AppData/Roaming'), 'atoll', 'atoll.json')
+    ICONS, RUNTIME = os.path.join(LOCAL, 'icons'), os.path.join(LOCAL, 'run')
+else:
+    CONFIG = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'atoll.json')
+    ICONS = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'atoll', 'icons')
+    RUNTIME = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}', 'atoll')
 KINDS = {'.png': 'image/png', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}
 MAX_BYTES = 4 * 1024 * 1024
 
@@ -108,7 +113,16 @@ def use_drawn(name):
 
 
 def choose():
-    """Asks through the desktop portal, which shows the normal GNOME file chooser."""
+    """Asks through the desktop portal, which shows the normal GNOME file chooser (on Windows, Windows' own)."""
+    if os.name == 'nt':
+        try:
+            import tkinter, tkinter.filedialog
+        except ImportError:
+            sys.exit('Python has no file chooser here. Give the file instead: pick_icon.py FILE, or right-click the island.')
+        root = tkinter.Tk(); root.withdraw()
+        path = tkinter.filedialog.askopenfilename(title='Choose a picture for the island', filetypes=[('Pictures', '*.png *.svg *.jpg *.jpeg')])
+        root.destroy()
+        return use_picture(path) if path else print('No picture chosen; the icon is unchanged.')
     from gi.repository import Gio, GLib
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     token = 'atoll' + secrets.token_hex(6)
