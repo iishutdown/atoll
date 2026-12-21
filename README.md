@@ -41,7 +41,7 @@ A green or red dot on the resting pill means a task ended while you were away.
 
 ### Floating below the top bar
 
-Right-click the island and tick **Float below the top bar**. It then hangs right under the bar and stays above every window, also fullscreen ones, and notifications appear below it. Untick it to put the island back inside the bar.
+Right-click the island and tick **Float below the top bar**. It then hangs right under the bar at twice the size, and stays above every window, also fullscreen ones, and notifications appear below it. Untick it to put the island back inside the bar.
 
 ### Your own icon
 

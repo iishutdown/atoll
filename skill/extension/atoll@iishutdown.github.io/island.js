@@ -10,6 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const CARD = 384;          // card width
+const FLOAT_ZOOM = 2;      // how much larger it is when it floats below the bar
 const KEEP_FINISHED = 900; // seconds a finished task stays in the right-click menu
 const SHOW_DONE = 9;       // seconds a finished task stays in the pill
 const STALE = 300;         // no update for this long: other tasks go first
@@ -68,10 +69,11 @@ export class Island {
         this.overlays = new Set();
         this.timers = new Map();
         this.energy = 0;
-        this.scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        this.zoom = this.settings.float ? FLOAT_ZOOM : 1;
+        this.theme = St.ThemeContext.get_for_stage(global.stage).scale_factor; // for the panel
+        this.scale = this.theme * this.zoom;                                   // for the island
 
-        this.css = Gio.File.new_for_path(`${ext.path}/island.css`);
-        St.ThemeContext.get_for_stage(global.stage).get_theme().load_stylesheet(this.css);
+        this._loadCss();
         this._build();
         this._moveClock();
         Main.sessionMode.connectObject('updated', () => this._moveClock(), this);
@@ -85,13 +87,23 @@ export class Island {
         this._report();
     }
 
+    // The sizes in island.css are for the island in the bar. Larger ones are written out, so that text stays sharp.
+    _loadCss() {
+        this.css = Gio.File.new_for_path(`${this.ext.path}/island.css`);
+        if (this.zoom !== 1) {
+            const css = new TextDecoder().decode(this.css.load_contents(null)[1]);
+            this.css = Gio.File.new_for_path(`${this.dir}/.island.css`);
+            GLib.file_set_contents(this.css.get_path(), css.replace(/([\d.]+)(px|pt)\b/g, (_m, n, unit) => `${n * this.zoom}${unit}`));
+        }
+        St.ThemeContext.get_for_stage(global.stage).get_theme().load_stylesheet(this.css);
+    }
+
     // ---- building blocks ----
     _build() {
         const panelH = Main.panel.height || 32;
         this.w = new Spring(20);
         this.h = new Spring(panelH - 6);
-        this.y = new Spring(this.settings.float ? panelH / this.scale : 3);
-        this.inOverview = Main.overview.visible;
+        this.y = new Spring(this.settings.float ? panelH / this.theme : 3);
         this.space = new St.Widget({reactive: false}); // keeps the room free in the panel
         Main.panel._centerBox.add_child(this.space);
 
@@ -100,7 +112,7 @@ export class Island {
         this.row = new St.BoxLayout({style_class: 'ci-row'});
         this.icon = this._canvas(this.settings.icon, 20, 20, 'atoll');
         // A picture file chosen by the user (pick_icon.py) stands in for the drawn icon.
-        this.picture = new St.Icon({style_class: 'ci-picture', icon_size: 20, y_align: CENTER, x_align: CENTER,
+        this.picture = new St.Icon({style_class: 'ci-picture', icon_size: 20 * this.zoom, y_align: CENTER, x_align: CENTER,
             fallback_icon_name: 'image-missing-symbolic', visible: false});
         this.picture.set_pivot_point(0.5, 0.5);
         this.title = new St.Label({style_class: 'ci-title', y_align: CENTER, x_expand: true});
@@ -115,7 +127,14 @@ export class Island {
         this.card = new St.BoxLayout({style_class: 'ci-card', orientation: Clutter.Orientation.VERTICAL, visible: false, opacity: 0});
         this.isle.add_child(this.row);
         this.isle.add_child(this.card);
-        this._stack();
+        // Floating, it stays above fullscreen windows too. In the bar, it hides with the bar.
+        Main.layoutManager.addTopChrome(this.isle, {trackFullscreen: !this.settings.float});
+        this.isle.set_pivot_point(0.5, 0);
+        // A fullscreen video or game is otherwise sent straight to the screen after a moment, without what is drawn above it.
+        if (this.settings.float) {
+            global.compositor.disable_unredirect();
+            this.redirects = true;
+        }
 
         this.isle.connect('notify::hover', () => this._hover());
         this.isle.connect('button-press-event', (_a, ev) => {
@@ -248,8 +267,8 @@ export class Island {
         this._placed = true;
         const S = this.scale, w = 2 * Math.round(this.w.value * S / 2), h = Math.round(this.h.value * S);
         this.isle.set_size(w, h);
-        this.isle.set_position(m.x + Math.round((m.width - w) / 2), m.y + Math.round(this.y.value * S));
-        this.isle.style = `border-radius: ${Math.round(Math.min(h / S / 2, 24))}px;`;
+        this.isle.set_position(m.x + Math.round((m.width - w) / 2), m.y + Math.round(this.y.value * this.theme));
+        this.isle.style = `border-radius: ${Math.round(Math.min(h / S / 2, 24) * this.zoom)}px;`;
         const rw = this.rowW * S, rh = this.rowH * S;
         this.row.set_size(rw, rh);
         // The icon stays near the left edge while the shape grows or shrinks, so the text is uncovered from there.
@@ -260,24 +279,20 @@ export class Island {
             o.set_size(w, h);
     }
 
-    // Floating, it stays above fullscreen windows too. In the bar, it hides with the bar.
-    _stack() {
-        if (this.isle.get_parent())
-            Main.layoutManager.removeChrome(this.isle);
-        this.isle.show();
-        Main.layoutManager.addTopChrome(this.isle, {trackFullscreen: !this.settings.float});
-    }
-
     _setFloat(on) {
         this.settings.float = on;
         GLib.file_set_contents(SETTINGS, JSON.stringify(this.settings));
-        // Not inside the menu's own event: the menu hangs from the island.
-        this._after('float', 1, () => (this._stack(), this._retarget()));
+        // Everything has another size then, so the island is built again. Not inside the menu's own event: it hangs from the island.
+        this._after('float', 1, () => {
+            const ext = this.ext;
+            ext._unload();
+            ext._load();
+        });
     }
 
     // Works out how big the island should be now, and lets the springs take it there.
-    _retarget(inOverview = this.inOverview) {
-        const S = this.scale, base = Main.panel.height / S - 6, t = this.task;
+    _retarget(inOverview = this.inOverview ?? Main.overview.visible) {
+        const S = this.scale, base = Main.panel.height / this.theme - 6, t = this.task;
         this.rowH = Math.min(base, 28);
         this.row.set_size(-1, -1);
         if (t?.state === 'running')
@@ -287,7 +302,7 @@ export class Island {
         this.rowW = this.open ? CARD - 36 : t || this.unseen.visible ? pill - 24 : 20;
         if (this.open && this.drawnBelow)
             this.slot.visible = false;
-        this.space.set_width((pill + 8) * S);
+        this.space.set_width((pill + 8) * this.theme);
         const lift = this.pressed ? -4 : this.isle.hover ? 1 : 0;
         if (this.open) {
             this.w.target = CARD;
@@ -297,9 +312,11 @@ export class Island {
             this.h.target = base + (lift > 0 ? 4 : lift / 2);
         }
         // Floating, its top edge is the bar's bottom edge. The overview has its search box there, so then it goes into the bar.
+        if (this.inOverview !== inOverview)
+            this.isle.ease({scale_x: inOverview ? 1 / this.zoom : 1, scale_y: inOverview ? 1 / this.zoom : 1, duration: 250, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
         this.inOverview = inOverview;
         const floats = this.settings.float && !inOverview;
-        this.y.target = floats ? Main.panel.height / S : 3;
+        this.y.target = floats ? Main.panel.height / this.theme : 3;
         // Notifications appear in the same place, so they go below it. Over a fullscreen window they start at the screen's edge.
         const bar = Main.layoutManager.primaryMonitor?.inFullscreen ? Main.panel.height : 0;
         Main.messageTray.translation_y = floats ? bar + (this.h.target + 4) * S : 0;
@@ -414,7 +431,7 @@ export class Island {
             if (visual !== this.slot.child?.component || switched) {
                 this.slot.child?.destroy();
                 if (visual) {
-                    this.slot.child = this._canvas(visual, this.components.get(visual)?.width ?? 64, Math.min(26, Main.panel.height / this.scale - 6));
+                    this.slot.child = this._canvas(visual, this.components.get(visual)?.width ?? 64, Math.min(26, Main.panel.height / this.theme - 6));
                     this.slot.child.set({opacity: 0, scale_x: 0.6, scale_y: 0.6});
                     this.slot.child.set_pivot_point(0.5, 0.5);
                     this.slot.child.ease({opacity: 255, scale_x: 1, scale_y: 1, duration: 320, mode: Clutter.AnimationMode.EASE_OUT_BACK});
@@ -826,6 +843,8 @@ export class Island {
         Main.overview.disconnectObject(this);
         global.display.disconnectObject(this);
         Main.messageTray.translation_y = 0;
+        if (this.redirects)
+            global.compositor.enable_unredirect();
         this.clockwork.stop();
         this.menu?.destroy();
         Main.ctrlAltTabManager.removeGroup(this.isle);
