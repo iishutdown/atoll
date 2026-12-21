@@ -1,13 +1,13 @@
 # Atoll
 
-**A living island in the middle of your GNOME top bar, or at the top of your Windows screen.** It shows what your coding agent is doing, how far a long task is, and when something needs you.
+**A living island in the middle of your GNOME top bar, or at the top of your Windows screen.** It lets you keep an eye on what your coding agent is doing, and answer its yes-or-no and pick-one questions without switching windows.
 
 ![Atoll growing from a small pill into a copy with progress, opening its details, and asking for something](docs/atoll.gif)
 
 - **Always there.** A small pill when nothing runs. It grows when work starts, and shrinks back when it ends.
 - **Follows Claude Code by itself.** The conversation's title, the current step and its checklist appear without any setup.
 - **Progress for anything.** Copies, backups, downloads, builds: one command from any script.
-- **Asks when it needs you.** It turns amber, opens with the steps, and gives your click back to the script.
+- **Asks when it needs you.** Yes or no, one of a few options, or a step to take: it turns amber, opens with buttons, and gives your click back to Claude or the script.
 - **Feels alive.** Spring motion, hover, click, right-click to choose between running tasks.
 - **Made to be extended.** An animation is one small file. Coding agents can write new ones and load them live.
 
@@ -96,7 +96,7 @@ answer=$($ATOLL ask swap --title "Photos copied" --detail "Unplug the drive." --
 
 ## With coding agents
 
-The installer adds a [skill](skill/SKILL.md) to `~/.claude/skills`, so Claude Code reports long tasks and asks you things through the island. It also adds a [short rule](rule.md) as `~/.claude/rules/atoll.md`, which makes Claude Code do this by default in every new conversation on this computer. To leave the rule out, install with `./install.sh --no-rule`; Claude then decides from the skill's description. Other agents can use the same commands.
+The installer adds a [skill](skill/SKILL.md) to `~/.claude/skills`, so you can keep an eye on what Claude Code is doing, and answer its simple decisions (yes or no, pick one of these) from the island without switching to the Claude app. It also adds a [short rule](rule.md) as `~/.claude/rules/atoll.md`, which makes Claude Code do this by default in every new conversation on this computer, on Linux and Windows. To leave the rule out, install with `./install.sh --no-rule` (on Windows, `install.ps1 -NoRule`); Claude then decides from the skill's description. Other agents can use the same commands.
 
 To add an animation, ask your agent, or follow [Extending Atoll](skill/references/extending.md). One file with one `draw` function is enough:
 

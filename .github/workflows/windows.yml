@@ -1,9 +1,9 @@
 name: Windows island
 on:
   push:
-    paths: ['windows/**', 'skill/**', 'install.ps1', 'uninstall.ps1', '.github/workflows/windows.yml']
+    paths: ['windows/**', 'skill/**', 'install.ps1', 'uninstall.ps1', 'rule.md', '.github/workflows/windows.yml']
   pull_request:
-    paths: ['windows/**', 'skill/**', 'install.ps1', 'uninstall.ps1', '.github/workflows/windows.yml']
+    paths: ['windows/**', 'skill/**', 'install.ps1', 'uninstall.ps1', 'rule.md', '.github/workflows/windows.yml']
   release:
     types: [published]
 permissions:
@@ -34,7 +34,7 @@ jobs:
           New-Item -ItemType Directory -Force "$d\skill\bin" | Out-Null
           Copy-Item -Recurse skill\* "$d\skill"
           Copy-Item windows\target\release\atoll-island.exe "$d\skill\bin\"
-          Copy-Item install.ps1, uninstall.ps1, README.md, LICENSE, 'windows\package\*.cmd' $d
+          Copy-Item install.ps1, uninstall.ps1, rule.md, README.md, LICENSE, 'windows\package\*.cmd' $d
           Compress-Archive -Path $d -DestinationPath dist\Atoll-windows.zip
           Copy-Item windows\target\release\atoll-island.exe dist\
       - uses: actions/upload-artifact@v4
@@ -60,7 +60,7 @@ jobs:
       - name: Ready-made download
         run: |
           mkdir -p dist/atoll
-          cp -r skill install.sh uninstall.sh README.md LICENSE dist/atoll/
+          cp -r skill install.sh uninstall.sh rule.md README.md LICENSE dist/atoll/
           tar -C dist -czf dist/atoll-linux.tar.gz atoll
       - uses: softprops/action-gh-release@v2
         with:

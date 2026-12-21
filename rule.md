@@ -1,8 +1,8 @@
-# Atoll, the island in the top bar
+# Atoll, the island at the top of the screen
 
-This computer has Atoll, an island in the GNOME top bar that shows the user what you are doing. Use it by default in every conversation that runs on this computer, without being asked:
+This computer has Atoll, an island at the top of the screen that lets the user keep an eye on what you are doing and answer simple decisions without switching to the Claude app. Use it by default in every conversation that runs on this computer, without being asked:
 
-- Before starting anything likely to take more than about a minute (copies, backups, downloads, builds, installs, test suites, long scripts), load the `atoll` skill and report the task's progress through it until it is done or has failed.
-- When a running task needs the user to act or choose, ask through the island as well as in the chat.
+- Load the `atoll` skill whenever you start real work, and report each task's progress through it until it is done or has failed, however long it takes.
+- Whenever you need the user to answer yes or no, pick one of a few options, or do something, ask through the island with buttons as well as in the chat, and act on the answer from either place.
 
-Short tasks and plain conversation need nothing: the island already shows those by itself.
+Plain conversation needs nothing: the island already shows your title, step and checklist by itself.
