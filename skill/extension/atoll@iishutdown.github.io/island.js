@@ -8,9 +8,10 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 const CARD = 384;          // card width
-const FLOAT_ZOOM = 2;      // how much larger it is when it floats below the bar
+const SIZES = [0.75, 2.5]; // smallest and largest size when it floats below the bar; 1 is its size in the bar
 const KEEP_FINISHED = 900; // seconds a finished task stays in the right-click menu
 const SHOW_DONE = 9;       // seconds a finished task stays in the pill
 const STALE = 300;         // no update for this long: other tasks go first
@@ -69,7 +70,7 @@ export class Island {
         this.overlays = new Set();
         this.timers = new Map();
         this.energy = 0;
-        this.zoom = this.settings.float ? FLOAT_ZOOM : 1;
+        this.zoom = this.settings.float ? this._floatSize() : 1;
         this.theme = St.ThemeContext.get_for_stage(global.stage).scale_factor; // for the panel
         this.scale = this.theme * this.zoom;                                   // for the island
 
@@ -112,7 +113,7 @@ export class Island {
         this.row = new St.BoxLayout({style_class: 'ci-row'});
         this.icon = this._canvas(this.settings.icon, 20, 20, 'atoll');
         // A picture file chosen by the user (pick_icon.py) stands in for the drawn icon.
-        this.picture = new St.Icon({style_class: 'ci-picture', icon_size: 20 * this.zoom, y_align: CENTER, x_align: CENTER,
+        this.picture = new St.Icon({style_class: 'ci-picture', icon_size: Math.round(20 * this.zoom), y_align: CENTER, x_align: CENTER,
             fallback_icon_name: 'image-missing-symbolic', visible: false});
         this.picture.set_pivot_point(0.5, 0.5);
         this.title = new St.Label({style_class: 'ci-title', y_align: CENTER, x_expand: true});
@@ -174,7 +175,7 @@ export class Island {
     // A drawing area running one component. Errors switch the component off instead of breaking the island.
     _canvas(name, w, h, fallback = 'bar') {
         const S = this.scale;
-        const area = new St.DrawingArea({width: w * S, height: h * S, y_align: CENTER, x_align: CENTER});
+        const area = new St.DrawingArea({width: Math.round(w * S), height: Math.round(h * S), y_align: CENTER, x_align: CENTER});
         area.component = name;
         area.t = 0;
         area.memory = {};
@@ -269,21 +270,43 @@ export class Island {
         this.isle.set_size(w, h);
         this.isle.set_position(m.x + Math.round((m.width - w) / 2), m.y + Math.round(this.y.value * this.theme));
         this.isle.style = `border-radius: ${Math.round(Math.min(h / S / 2, 24) * this.zoom)}px;`;
-        const rw = this.rowW * S, rh = this.rowH * S;
+        const rw = Math.round(this.rowW * S), rh = Math.round(this.rowH * S), cw = Math.round(CARD * S);
         this.row.set_size(rw, rh);
         // The icon stays near the left edge while the shape grows or shrinks, so the text is uncovered from there.
-        this.row.set_position(Math.round(Math.max(12 * S, Math.min(20 * S, (w - rw) / 2))), Math.round(Math.max(0, Math.min(6 * S, (h - rh) / 2))) - S);
-        this.card.set_width(CARD * S);
-        this.card.set_position(Math.round((w - CARD * S) / 2), rh + 8 * S);
+        this.row.set_position(Math.round(Math.max(12 * S, Math.min(20 * S, (w - rw) / 2))), Math.round(Math.max(0, Math.min(6 * S, (h - rh) / 2)) - S));
+        this.card.set_width(cw);
+        this.card.set_position(Math.round((w - cw) / 2), rh + Math.round(8 * S));
         for (const o of this.overlays)
             o.set_size(w, h);
     }
 
+    _floatSize() {
+        const size = Number(this.settings.float_size) || 1.5;
+        return Math.max(SIZES[0], Math.min(SIZES[1], size));
+    }
+
     _setFloat(on) {
         this.settings.float = on;
+        this._save();
+        this._rebuild();
+    }
+
+    // While the slider moves, the island is only stretched. It is built again, with sharp text, once the menu closes.
+    _setFloatSize(size) {
+        this.settings.float_size = Math.round(size * 20) / 20;
+        this._save();
+        const stretch = this._floatSize() / this.zoom;
+        this.isle.remove_all_transitions();
+        this.isle.set_scale(stretch, stretch);
+    }
+
+    _save() {
         GLib.file_set_contents(SETTINGS, JSON.stringify(this.settings));
-        // Everything has another size then, so the island is built again. Not inside the menu's own event: it hangs from the island.
-        this._after('float', 1, () => {
+    }
+
+    // Everything gets another size, so the island is made again. Not inside the menu's own events: it hangs from the island.
+    _rebuild() {
+        this._after('rebuild', 1, () => {
             const ext = this.ext;
             ext._unload();
             ext._load();
@@ -691,7 +714,11 @@ export class Island {
             Object.assign(s, {value: s.target, speed: 0});
         this._place();
         this.menu?.destroy();
-        const menu = this.menu = new PopupMenu.PopupMenu(this.isle, 0.5, St.Side.TOP);
+        // It hangs from a copy of the island's outline, so that it stays still while the size slider changes the island.
+        this.anchor?.destroy();
+        this.anchor = new St.Widget({x: this.isle.x, y: this.isle.y, width: this.isle.width, height: this.isle.height});
+        Main.uiGroup.add_child(this.anchor);
+        const menu = this.menu = new PopupMenu.PopupMenu(this.anchor, 0.5, St.Side.TOP);
         this.menuManager.addMenu(menu);
         Main.uiGroup.add_child(menu.actor);
         menu.actor.hide();
@@ -735,11 +762,28 @@ export class Island {
         float.setOrnament(this.settings.float ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
         float.connect('activate', () => this._setFloat(!this.settings.float));
         menu.addMenuItem(float);
+        const row = new PopupMenu.PopupBaseMenuItem({activate: false, reactive: !!this.settings.float, can_focus: false});
+        const slider = new Slider((this._floatSize() - SIZES[0]) / (SIZES[1] - SIZES[0]));
+        slider.set({x_expand: true, accessible_name: 'Size when floating', reactive: !!this.settings.float, can_focus: !!this.settings.float});
+        const percent = new St.Label({y_align: CENTER, text: `${Math.round(this._floatSize() * 100)}%`});
+        slider.connect('notify::value', () => {
+            this._setFloatSize(SIZES[0] + slider.value * (SIZES[1] - SIZES[0]));
+            percent.text = `${Math.round(this._floatSize() * 100)}%`;
+        });
+        row.add_child(new St.Label({y_align: CENTER, text: 'Size'}));
+        row.add_child(slider);
+        row.add_child(percent);
+        if (!this.settings.float)
+            row.opacity = 110; // only the floating island has a size to choose
+        menu.addMenuItem(row);
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         menu.addAction('Open Claude', () => this.openClaude(null));
         menu.connect('open-state-changed', (_m, open) => {
-            if (!open)
-                this._hover();
+            if (open)
+                return;
+            this._hover();
+            if (this.settings.float && this._floatSize() !== this.zoom)
+                this._rebuild();
         });
         menu.open();
     }
@@ -767,7 +811,7 @@ export class Island {
 
     _setIcon(name) {
         this.settings.icon = name;
-        GLib.file_set_contents(SETTINGS, JSON.stringify(this.settings));
+        this._save();
         this._applyIcon();
         this._retarget();
     }
@@ -847,6 +891,7 @@ export class Island {
             global.compositor.enable_unredirect();
         this.clockwork.stop();
         this.menu?.destroy();
+        this.anchor?.destroy();
         Main.ctrlAltTabManager.removeGroup(this.isle);
         for (const a of [this.title, this.card, this.isle])
             a.remove_all_transitions();
