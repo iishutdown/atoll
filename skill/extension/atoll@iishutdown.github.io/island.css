@@ -14,7 +14,7 @@
 .ci-step { font-size: 9.5pt; color: #b5b1a5; }
 .ci-step.now { color: #faf9f5; font-weight: 600; }
 .ci-buttons { spacing: 9px; padding-top: 6px; }
-.ci-btn { border-radius: 14px; padding: 7px 14px; background-color: #45413a; color: #faf9f5; font-weight: 600; transition-duration: 120ms; }
+.ci-btn { font-size: 10pt; border-radius: 14px; padding: 7px 14px; background-color: #45413a; color: #faf9f5; font-weight: 600; transition-duration: 120ms; }
 .ci-btn:hover, .ci-btn:focus { background-color: #5a554c; }
 .ci-btn.main { background-color: #d97757; color: #1f1e1d; }
 .ci-btn.main:hover, .ci-btn.main:focus { background-color: #f0a988; }

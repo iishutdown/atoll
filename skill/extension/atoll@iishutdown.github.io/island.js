@@ -1,4 +1,4 @@
-// Atoll: one shape in the middle of the top bar that morphs between
+// Atoll: one shape in the middle of the top bar, or floating just below it, that morphs between
 // idle (icon) -> pill (task) -> card (details, or something the user must do).
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -8,8 +8,10 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 
 const CARD = 384;          // card width
+const SIZES = [0.75, 2.5]; // smallest and largest size when it floats below the bar; 1 is its size in the bar
 const KEEP_FINISHED = 900; // seconds a finished task stays in the right-click menu
 const SHOW_DONE = 9;       // seconds a finished task stays in the pill
 const STALE = 300;         // no update for this long: other tasks go first
@@ -29,16 +31,16 @@ const duration = s => s < 60 ? 'less than a minute' : s < 3600 ? `${Math.round(s
 
 // A damped spring; it keeps its speed when the target changes, so interrupted moves stay fluid.
 class Spring {
-    constructor(value) {
+    constructor(value, pull = 330, damping = null) {
+        Object.assign(this, {pull, damping, speed: 0});
         this.value = this.target = value;
-        this.speed = 0;
     }
 
     step(dt) {
-        const damping = this.target < this.value ? 34 : 25;
+        const damping = this.damping ?? (this.target < this.value ? 34 : 25);
         for (let left = Math.min(dt, 0.05); left > 0; left -= 0.004) {
             const d = Math.min(left, 0.004);
-            this.speed += (-330 * (this.value - this.target) - damping * this.speed) * d;
+            this.speed += (-this.pull * (this.value - this.target) - damping * this.speed) * d;
             this.value += this.speed * d;
         }
         if (Math.abs(this.speed) < 2 && Math.abs(this.value - this.target) < 0.3) {
@@ -68,19 +70,33 @@ export class Island {
         this.overlays = new Set();
         this.timers = new Map();
         this.energy = 0;
-        this.scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        this.zoom = this.settings.float ? this._floatSize() : 1;
+        this.theme = St.ThemeContext.get_for_stage(global.stage).scale_factor; // for the panel
+        this.scale = this.theme * this.zoom;                                   // for the island
 
-        this.css = Gio.File.new_for_path(`${ext.path}/island.css`);
-        St.ThemeContext.get_for_stage(global.stage).get_theme().load_stylesheet(this.css);
+        this._loadCss();
         this._build();
         this._moveClock();
         Main.sessionMode.connectObject('updated', () => this._moveClock(), this);
         Main.layoutManager.connectObject('monitors-changed', () => this._retarget(), this);
         Main.panel.connectObject('notify::height', () => this._retarget(), this);
+        global.display.connectObject('in-fullscreen-changed', () => this._retarget(), this);
+        Main.overview.connectObject('showing', () => this._retarget(true), 'hiding', () => this._retarget(false), this);
         this._startWatcher();
         this.refresh();
         this._every('tick', 1000, () => this.refresh());
         this._report();
+    }
+
+    // The sizes in island.css are for the island in the bar. Larger ones are written out, so that text stays sharp.
+    _loadCss() {
+        this.css = Gio.File.new_for_path(`${this.ext.path}/island.css`);
+        if (this.zoom !== 1) {
+            const css = new TextDecoder().decode(this.css.load_contents(null)[1]);
+            this.css = Gio.File.new_for_path(`${this.dir}/.island.css`);
+            GLib.file_set_contents(this.css.get_path(), css.replace(/([\d.]+)(px|pt)\b/g, (_m, n, unit) => `${n * this.zoom}${unit}`));
+        }
+        St.ThemeContext.get_for_stage(global.stage).get_theme().load_stylesheet(this.css);
     }
 
     // ---- building blocks ----
@@ -88,6 +104,10 @@ export class Island {
         const panelH = Main.panel.height || 32;
         this.w = new Spring(20);
         this.h = new Spring(panelH - 6);
+        // Where it is: its middle, from the middle of the screen, and its top edge.
+        const spot = this._spot(46, panelH - 6);
+        this.x = new Spring(spot.x, 260, 24);
+        this.y = new Spring(spot.y, 260, 24);
         this.space = new St.Widget({reactive: false}); // keeps the room free in the panel
         Main.panel._centerBox.add_child(this.space);
 
@@ -96,7 +116,7 @@ export class Island {
         this.row = new St.BoxLayout({style_class: 'ci-row'});
         this.icon = this._canvas(this.settings.icon, 20, 20, 'atoll');
         // A picture file chosen by the user (pick_icon.py) stands in for the drawn icon.
-        this.picture = new St.Icon({style_class: 'ci-picture', icon_size: 20, y_align: CENTER, x_align: CENTER,
+        this.picture = new St.Icon({style_class: 'ci-picture', icon_size: Math.round(20 * this.zoom), y_align: CENTER, x_align: CENTER,
             fallback_icon_name: 'image-missing-symbolic', visible: false});
         this.picture.set_pivot_point(0.5, 0.5);
         this.title = new St.Label({style_class: 'ci-title', y_align: CENTER, x_expand: true});
@@ -111,7 +131,14 @@ export class Island {
         this.card = new St.BoxLayout({style_class: 'ci-card', orientation: Clutter.Orientation.VERTICAL, visible: false, opacity: 0});
         this.isle.add_child(this.row);
         this.isle.add_child(this.card);
-        Main.layoutManager.addTopChrome(this.isle, {trackFullscreen: true});
+        // Floating, it stays above fullscreen windows too. In the bar, it hides with the bar.
+        Main.layoutManager.addTopChrome(this.isle, {trackFullscreen: !this.settings.float});
+        this.isle.set_pivot_point(0.5, 0);
+        // A fullscreen video or game is otherwise sent straight to the screen after a moment, without what is drawn above it.
+        if (this.settings.float) {
+            global.compositor.disable_unredirect();
+            this.redirects = true;
+        }
 
         this.isle.connect('notify::hover', () => this._hover());
         this.isle.connect('button-press-event', (_a, ev) => {
@@ -120,12 +147,17 @@ export class Island {
                 return Clutter.EVENT_STOP;
             }
             this.pressed = ev.get_button() === Clutter.BUTTON_PRIMARY;
+            if (this.pressed && this.settings.float && !this.inOverview)
+                this._hold(ev);
             this._retarget();
             return Clutter.EVENT_PROPAGATE;
         });
+        this.isle.connect('motion-event', (_a, ev) => this.held ? this._drag(ev) : Clutter.EVENT_PROPAGATE);
         this.isle.connect('button-release-event', (_a, ev) => {
             const click = this.pressed && ev.get_button() === Clutter.BUTTON_PRIMARY;
             this.pressed = false;
+            if (this._drop())
+                return Clutter.EVENT_STOP;
             this._retarget();
             if (click)
                 this.openClaude(this.task);
@@ -151,7 +183,7 @@ export class Island {
     // A drawing area running one component. Errors switch the component off instead of breaking the island.
     _canvas(name, w, h, fallback = 'bar') {
         const S = this.scale;
-        const area = new St.DrawingArea({width: w * S, height: h * S, y_align: CENTER, x_align: CENTER});
+        const area = new St.DrawingArea({width: Math.round(w * S), height: Math.round(h * S), y_align: CENTER, x_align: CENTER});
         area.component = name;
         area.t = 0;
         area.memory = {};
@@ -198,8 +230,10 @@ export class Island {
     // ---- animation clock: runs only while something moves ----
     _frame(dt) {
         const moving = [this.w.step(dt), this.h.step(dt)].some(Boolean) || !this._placed;
-        if (moving)
-            this._place();
+        const travels = [this.x.step(dt), this.y.step(dt)].some(Boolean);
+        if (moving || travels || this.travelled)
+            this._place(travels);
+        this.travelled = travels; // one more time at the end, on whole pixels
         const busy = this.task?.state === 'running' || this.task?.state === 'action';
         const goal = busy ? 1 : this.isle.hover || this.twinkle ? 0.8 : 0;
         this.energy += (goal - this.energy) * (1 - Math.exp(-dt * 6));
@@ -223,13 +257,13 @@ export class Island {
             }
             this.wait = 0;
         }
-        if (!moving && !alive && !this.overlays.size)
+        if (!moving && !travels && !alive && !this.overlays.size)
             this.clockwork.stop();
     }
 
     _wake() {
         if (!St.Settings.get().enable_animations) {
-            for (const s of [this.w, this.h])
+            for (const s of [this.w, this.h, this.x, this.y])
                 Object.assign(s, {value: s.target, speed: 0});
             this._place();
         }
@@ -237,28 +271,144 @@ export class Island {
             this.clockwork.start();
     }
 
-    _place() {
+    _place(travels = false) {
         const m = Main.layoutManager.primaryMonitor;
         if (!m)
             return;
         this._placed = true;
         const S = this.scale, w = 2 * Math.round(this.w.value * S / 2), h = Math.round(this.h.value * S);
         this.isle.set_size(w, h);
-        this.isle.set_position(m.x + Math.round((m.width - w) / 2), m.y + 3 * S);
-        this.isle.style = `border-radius: ${Math.round(Math.min(h / S / 2, 24))}px;`;
-        const rw = this.rowW * S, rh = this.rowH * S;
+        // Between two pixels while it travels, so that slow moves don't stutter.
+        const px = v => travels ? v : Math.round(v);
+        this.isle.set_position(px(m.x + (m.width - w) / 2 + this.x.value * this.theme), px(m.y + this.y.value * this.theme));
+        if (this.carried) { // it stretches a little in the direction it is carried
+            const pull = v => Math.min(0.07, Math.abs(v) / 40000), dx = pull(this.x.speed), dy = pull(this.y.speed);
+            this.isle.set_scale(1 + dx - dy * 0.6, 1 + dy - dx * 0.6);
+            if (!travels && !this.held) {
+                this.isle.set_scale(1, 1);
+                this.carried = false;
+            }
+        }
+        this.isle.style = `border-radius: ${Math.round(Math.min(h / S / 2, 24) * this.zoom)}px;`;
+        const rw = Math.round(this.rowW * S), rh = Math.round(this.rowH * S), cw = Math.round(CARD * S);
         this.row.set_size(rw, rh);
         // The icon stays near the left edge while the shape grows or shrinks, so the text is uncovered from there.
-        this.row.set_position(Math.round(Math.max(12 * S, Math.min(20 * S, (w - rw) / 2))), Math.round(Math.max(0, Math.min(6 * S, (h - rh) / 2))) - S);
-        this.card.set_width(CARD * S);
-        this.card.set_position(Math.round((w - CARD * S) / 2), rh + 8 * S);
+        this.row.set_position(Math.round(Math.max(12 * S, Math.min(20 * S, (w - rw) / 2))), Math.round(Math.max(0, Math.min(6 * S, (h - rh) / 2)) - S));
+        this.card.set_width(cw);
+        this.card.set_position(Math.round((w - cw) / 2), rh + Math.round(8 * S));
         for (const o of this.overlays)
             o.set_size(w, h);
     }
 
+    // Where the island belongs, for a size in its own units: in the bar, right below it, or where the user dragged it.
+    _spot(w, h) {
+        const m = Main.layoutManager.primaryMonitor, bar = Main.panel.height / this.theme, at = this.settings.float_at;
+        if (!this.settings.float || this.inOverview)
+            return {x: 0, y: 3};
+        if (!m || !Number.isFinite(at?.x) || !Number.isFinite(at?.y))
+            return {x: 0, y: bar};
+        return this._inside((at.x - 0.5) * m.width / this.theme, at.y * m.height / this.theme, w, h);
+    }
+
+    // Keeps all of it on the screen, also when it opens near an edge.
+    _inside(x, y, w, h) {
+        const m = Main.layoutManager.primaryMonitor, bar = Main.panel.height / this.theme;
+        const side = Math.max(0, (m.width / this.theme - w * this.zoom) / 2 - 4), low = m.height / this.theme - h * this.zoom - 4;
+        return {x: Math.max(-side, Math.min(side, x)), y: Math.max(bar, Math.min(low, y))};
+    }
+
+    // ---- dragging, when it floats ----
+    // The pointer, measured like the island's own place: from the middle of the screen's top edge.
+    _pointer(ev) {
+        const [x, y] = ev.get_coords(), m = Main.layoutManager.primaryMonitor;
+        return [(x - m.x - m.width / 2) / this.theme, (y - m.y) / this.theme];
+    }
+
+    _hold(ev) {
+        this._cancel('peek');
+        const [x, y] = this._pointer(ev);
+        // The grab keeps the pointer's moves coming when it gets ahead of the island.
+        this.held = {x, y, dx: x - this.x.value, dy: y - this.y.value, grab: global.stage.grab(this.isle)};
+    }
+
+    _drag(ev) {
+        const [x, y] = this._pointer(ev), held = this.held;
+        if (!held.moved) {
+            if (Math.hypot(x - held.x, y - held.y) < 6)
+                return Clutter.EVENT_STOP;
+            held.moved = this.carried = true;
+            for (const s of [this.x, this.y])
+                Object.assign(s, {pull: 1600, damping: 64}); // close to the pointer
+            if (this.open === 'hover')
+                this._setOpen(false);
+        }
+        // The pointer stays on the island, also when the open card closed under it.
+        const w = this.w.target, h = this.h.target, reach = Math.max(0, w * this.zoom / 2 - 12);
+        const spot = this._inside(x - Math.max(-reach, Math.min(reach, held.dx)),
+            y - Math.min(held.dy, h * this.zoom - 6), w, h);
+        this.x.target = spot.x;
+        this.y.target = spot.y;
+        this._wake();
+        return Clutter.EVENT_STOP;
+    }
+
+    // Lets go. Returns whether it was a drag, and not a click.
+    _drop() {
+        const held = this.held;
+        if (!held)
+            return false;
+        this.held = null;
+        held.grab.dismiss();
+        if (!held.moved)
+            return false;
+        for (const s of [this.x, this.y])
+            Object.assign(s, {pull: 260, damping: 24}); // settles softly
+        const m = Main.layoutManager.primaryMonitor, x = this.x.target, y = this.y.target;
+        if (Math.abs(x) < 50 && y - Main.panel.height / this.theme < 30) // let go near its own place: it snaps back
+            delete this.settings.float_at;
+        else
+            this.settings.float_at = {x: 0.5 + x * this.theme / m.width, y: y * this.theme / m.height};
+        this._save();
+        this._retarget();
+        return true;
+    }
+
+    _floatSize() {
+        const size = Number(this.settings.float_size) || 1.5;
+        return Math.max(SIZES[0], Math.min(SIZES[1], size));
+    }
+
+    _setFloat(on) {
+        this.settings.float = on;
+        this._save();
+        this._rebuild();
+    }
+
+    // While the slider moves, the island is only stretched. It is built again, with sharp text, once the menu closes.
+    _setFloatSize(size) {
+        this.settings.float_size = Math.round(size * 20) / 20;
+        this._save();
+        const stretch = this._floatSize() / this.zoom;
+        this.isle.remove_all_transitions();
+        this.isle.set_scale(stretch, stretch);
+    }
+
+    _save() {
+        GLib.file_set_contents(SETTINGS, JSON.stringify(this.settings));
+    }
+
+    // Everything gets another size, so the island is made again. Not inside the menu's own events: it hangs from the island.
+    _rebuild() {
+        this._after('rebuild', 1, () => {
+            const ext = this.ext;
+            ext._unload();
+            ext._load();
+        });
+    }
+
     // Works out how big the island should be now, and lets the springs take it there.
-    _retarget() {
-        const S = this.scale, base = Main.panel.height / S - 6, t = this.task;
+    _retarget(inOverview = this.inOverview ?? Main.overview.visible) {
+        const S = this.scale, base = Main.panel.height / this.theme - 6, t = this.task;
         this.rowH = Math.min(base, 28);
         this.row.set_size(-1, -1);
         if (t?.state === 'running')
@@ -268,7 +418,7 @@ export class Island {
         this.rowW = this.open ? CARD - 36 : t || this.unseen.visible ? pill - 24 : 20;
         if (this.open && this.drawnBelow)
             this.slot.visible = false;
-        this.space.set_width((pill + 8) * S);
+        this.space.set_width((pill + 8) * this.theme);
         const lift = this.pressed ? -4 : this.isle.hover ? 1 : 0;
         if (this.open) {
             this.w.target = CARD;
@@ -277,6 +427,22 @@ export class Island {
             this.w.target = pill + (lift > 0 ? 14 : lift);
             this.h.target = base + (lift > 0 ? 4 : lift / 2);
         }
+        // The overview has its search box below the bar, so then the island goes into the bar.
+        if (this.inOverview !== inOverview)
+            this.isle.ease({scale_x: inOverview ? 1 / this.zoom : 1, scale_y: inOverview ? 1 / this.zoom : 1, duration: 250, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+        this.inOverview = inOverview;
+        if (!this.held?.moved) {
+            const spot = this._spot(this.w.target, this.h.target);
+            this.x.target = spot.x;
+            this.y.target = spot.y;
+        }
+        // Notifications appear in the middle, right below the bar, or at the screen's edge over a fullscreen window.
+        // They go below the island when it is there.
+        const bar = Main.panel.height, top = this.y.target * this.theme - bar;
+        const inTheWay = this.settings.float && !inOverview && top < 100 * this.theme
+            && Math.abs(this.x.target) < 270 + this.w.target * this.zoom / 2;
+        const edge = Main.layoutManager.primaryMonitor?.inFullscreen ? bar : 0;
+        Main.messageTray.translation_y = inTheWay ? edge + top + (this.h.target + 4) * S : 0;
         this._placed = false;
         this._wake();
     }
@@ -388,7 +554,7 @@ export class Island {
             if (visual !== this.slot.child?.component || switched) {
                 this.slot.child?.destroy();
                 if (visual) {
-                    this.slot.child = this._canvas(visual, this.components.get(visual)?.width ?? 64, Math.min(26, Main.panel.height / this.scale - 6));
+                    this.slot.child = this._canvas(visual, this.components.get(visual)?.width ?? 64, Math.min(26, Main.panel.height / this.theme - 6));
                     this.slot.child.set({opacity: 0, scale_x: 0.6, scale_y: 0.6});
                     this.slot.child.set_pivot_point(0.5, 0.5);
                     this.slot.child.ease({opacity: 255, scale_x: 1, scale_y: 1, duration: 320, mode: Clutter.AnimationMode.EASE_OUT_BACK});
@@ -555,6 +721,8 @@ export class Island {
 
     // ---- interaction ----
     _hover() {
+        if (this.held)
+            return;
         this._cancel('peek');
         if (this.isle.hover) {
             if (!this.menu?.isOpen) {
@@ -644,11 +812,15 @@ export class Island {
         this._cancel('peek');
         if (this.open === 'hover')
             this._setOpen(false);
-        for (const s of [this.w, this.h]) // the menu hangs from where the island is, so finish moving first
+        for (const s of [this.w, this.h, this.x, this.y]) // the menu hangs from where the island is, so finish moving first
             Object.assign(s, {value: s.target, speed: 0});
         this._place();
         this.menu?.destroy();
-        const menu = this.menu = new PopupMenu.PopupMenu(this.isle, 0.5, St.Side.TOP);
+        // It hangs from a copy of the island's outline, so that it stays still while the size slider changes the island.
+        this.anchor?.destroy();
+        this.anchor = new St.Widget({x: this.isle.x, y: this.isle.y, width: this.isle.width, height: this.isle.height});
+        Main.uiGroup.add_child(this.anchor);
+        const menu = this.menu = new PopupMenu.PopupMenu(this.anchor, 0.5, St.Side.TOP);
         this.menuManager.addMenu(menu);
         Main.uiGroup.add_child(menu.actor);
         menu.actor.hide();
@@ -687,11 +859,40 @@ export class Island {
         if (this._pictureFile())
             pick('Your picture', this.settings.icon === 'file', () => this._setIcon('file'));
         menu.addAction('Choose a picture…', () => this._choosePicture());
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Position'));
+        const float = new PopupMenu.PopupMenuItem('Float below the top bar');
+        float.setOrnament(this.settings.float ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
+        float.connect('activate', () => this._setFloat(!this.settings.float));
+        menu.addMenuItem(float);
+        const row = new PopupMenu.PopupBaseMenuItem({activate: false, reactive: !!this.settings.float, can_focus: false});
+        const slider = new Slider((this._floatSize() - SIZES[0]) / (SIZES[1] - SIZES[0]));
+        slider.set({x_expand: true, accessible_name: 'Size when floating', reactive: !!this.settings.float, can_focus: !!this.settings.float});
+        const percent = new St.Label({y_align: CENTER, text: `${Math.round(this._floatSize() * 100)}%`});
+        slider.connect('notify::value', () => {
+            this._setFloatSize(SIZES[0] + slider.value * (SIZES[1] - SIZES[0]));
+            percent.text = `${Math.round(this._floatSize() * 100)}%`;
+        });
+        row.add_child(new St.Label({y_align: CENTER, text: 'Size'}));
+        row.add_child(slider);
+        row.add_child(percent);
+        if (!this.settings.float)
+            row.opacity = 110; // only the floating island has a size to choose
+        menu.addMenuItem(row);
+        if (this.settings.float && this.settings.float_at) {
+            menu.addAction('Back to the middle', () => {
+                delete this.settings.float_at;
+                this._save();
+                this._retarget();
+            });
+        }
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         menu.addAction('Open Claude', () => this.openClaude(null));
         menu.connect('open-state-changed', (_m, open) => {
-            if (!open)
-                this._hover();
+            if (open)
+                return;
+            this._hover();
+            if (this.settings.float && this._floatSize() !== this.zoom)
+                this._rebuild();
         });
         menu.open();
     }
@@ -719,7 +920,7 @@ export class Island {
 
     _setIcon(name) {
         this.settings.icon = name;
-        GLib.file_set_contents(SETTINGS, JSON.stringify(this.settings));
+        this._save();
         this._applyIcon();
         this._retarget();
     }
@@ -792,8 +993,15 @@ export class Island {
         Main.sessionMode.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         Main.panel.disconnectObject(this);
+        Main.overview.disconnectObject(this);
+        global.display.disconnectObject(this);
+        Main.messageTray.translation_y = 0;
+        if (this.redirects)
+            global.compositor.enable_unredirect();
+        this.held?.grab.dismiss();
         this.clockwork.stop();
         this.menu?.destroy();
+        this.anchor?.destroy();
         Main.ctrlAltTabManager.removeGroup(this.isle);
         for (const a of [this.title, this.card, this.isle])
             a.remove_all_transitions();

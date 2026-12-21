@@ -14,7 +14,7 @@ A pill in the middle of the user's top bar (the date and time sit on the left). 
 | A task you report | Title, animation and percentage, in place of the automatic entry for your conversation. |
 | You need the user | It turns amber and opens with the instructions and buttons. |
 
-Hovering makes it grow slightly, and staying on it opens the details. A click opens Claude at that conversation. A right-click chooses which running task is shown, and the icon.
+Hovering makes it grow slightly, and staying on it opens the details. A click opens Claude at that conversation. A right-click chooses which running task is shown, the icon, and whether it sits in the bar or floats just below it, above all windows and in the size the user picked.
 
 Your part: report every task longer than about a minute that has something to measure, and ask through the island when the user must act.
 
