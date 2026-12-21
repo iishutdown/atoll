@@ -2,7 +2,9 @@
 # Fails on the first thing that doesn't work. Small pictures of the island go to the log as notices.
 param([string]$Exe)
 $ErrorActionPreference = 'Stop'
-Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+Add-Type -AssemblyName System.Drawing.Common, System.Drawing.Primitives
+$refs = @([System.Drawing.Bitmap].Assembly.Location, [System.Drawing.Size].Assembly.Location, [System.ComponentModel.Component].Assembly.Location)
+Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
 using System; using System.Runtime.InteropServices; using System.Drawing; using System.Drawing.Imaging;
 public static class W {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
