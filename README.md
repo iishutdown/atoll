@@ -69,7 +69,7 @@ answer=$($ATOLL ask swap --title "Photos copied" --detail "Unplug the drive." --
 
 ## With coding agents
 
-The installer adds a [skill](skill/SKILL.md) to `~/.claude/skills`, so Claude Code reports long tasks and asks you things through the island. Other agents can use the same commands.
+The installer adds a [skill](skill/SKILL.md) to `~/.claude/skills`, so Claude Code reports long tasks and asks you things through the island. It also adds a [short rule](rule.md) as `~/.claude/rules/atoll.md`, which makes Claude Code do this by default in every new conversation on this computer. To leave the rule out, install with `./install.sh --no-rule`; Claude then decides from the skill's description. Other agents can use the same commands.
 
 To add an animation, ask your agent, or follow [Extending Atoll](skill/references/extending.md). One file with one `draw` function is enough:
 
