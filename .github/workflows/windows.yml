@@ -1,0 +1,67 @@
+name: Windows island
+on:
+  push:
+    paths: ['windows/**', 'skill/**', 'install.ps1', 'uninstall.ps1', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['windows/**', 'skill/**', 'install.ps1', 'uninstall.ps1', '.github/workflows/windows.yml']
+  release:
+    types: [published]
+permissions:
+  contents: write  # only used for a release, to attach the downloads
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Pictures without a window
+        run: target\release\atoll-island.exe --preview preview 1.5
+      - name: Drive the real island
+        shell: pwsh
+        run: ./ci/smoke.ps1 -Exe target/release/atoll-island.exe
+      - name: Ready-made download, with a double-click installer
+        shell: pwsh
+        working-directory: .
+        run: |
+          $d = 'dist\Atoll'
+          New-Item -ItemType Directory -Force "$d\skill\bin" | Out-Null
+          Copy-Item -Recurse skill\* "$d\skill"
+          Copy-Item windows\target\release\atoll-island.exe "$d\skill\bin\"
+          Copy-Item install.ps1, uninstall.ps1, README.md, LICENSE, 'windows\package\*.cmd' $d
+          Compress-Archive -Path $d -DestinationPath dist\Atoll-windows.zip
+          Copy-Item windows\target\release\atoll-island.exe dist\
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: atoll-windows
+          path: |
+            dist/Atoll-windows.zip
+            windows/preview/*.png
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Atoll-windows.zip
+            dist/atoll-island.exe
+
+  linux:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ready-made download
+        run: |
+          mkdir -p dist/atoll
+          cp -r skill install.sh uninstall.sh README.md LICENSE dist/atoll/
+          tar -C dist -czf dist/atoll-linux.tar.gz atoll
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/atoll-linux.tar.gz

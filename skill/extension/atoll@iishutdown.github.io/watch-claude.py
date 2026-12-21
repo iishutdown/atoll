@@ -6,10 +6,11 @@ that is working as a task file, so the island shows Claude's activity without an
 ~/.config/Claude/claude-code-sessions  their titles
 ~/.claude/projects/*/<session>.jsonl   the latest step (only new lines are read)
 """
-import glob, json, os, re, select, sys, time
+import glob, json, os, re, sys, threading, time
 
 DIR = sys.argv[1]
 HOME = os.path.expanduser('~')
+DESKTOP = os.path.join(os.environ['APPDATA'], 'Claude') if os.name == 'nt' else f'{HOME}/.config/Claude'  # the desktop app's files
 MARKS = {'✓': 'done', '✱': 'now', '○': 'todo'}
 
 def load(path):
@@ -18,6 +19,13 @@ def load(path):
     except (OSError, ValueError): return None
 
 def alive(s):
+    if os.name == 'nt':  # no /proc: ask Windows whether the process still runs
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, int(s.get('pid') or 0))
+        if not h: return False
+        code = ctypes.c_ulong(); ok = k.GetExitCodeProcess(h, ctypes.byref(code)); k.CloseHandle(h)
+        return bool(ok) and code.value == 259
     try:
         with open(f"/proc/{s['pid']}/stat") as f: return f.read().rsplit(')', 1)[1].split()[19] == str(s.get('procStart'))
     except (OSError, IndexError, KeyError): return False
@@ -80,7 +88,7 @@ class Conversation:
     def name(self, s):
         if time.time() - self.title_time > 20:  # a big file, and titles rarely change
             self.title_time = time.time()
-            for p in glob.glob(f"{HOME}/.config/Claude/claude-code-sessions/*/*/{glob.escape(str(s.get('hostSessionId')))}.json"):
+            for p in glob.glob(f"{DESKTOP}/claude-code-sessions/*/*/{glob.escape(str(s.get('hostSessionId')))}.json"):
                 self.title = (load(p) or {}).get('title') or self.title
         return self.title or (s.get('name') if s.get('nameSource') != 'derived' else None) or f"Working in {base(s.get('cwd'))}"
 
@@ -89,7 +97,16 @@ def write(path, t):
     with open(tmp, 'w') as f: json.dump(t, f)
     os.replace(tmp, path)
 
+def watch_stdin(gone):
+    """The island holds our stdin open; when it goes away, so do we. (A thread, since Windows can't select() on a pipe.)"""
+    try:
+        while sys.stdin.buffer.read(64): pass
+    except (OSError, ValueError): pass
+    gone.set()
+
 def main():
+    gone = threading.Event()
+    threading.Thread(target=watch_stdin, args=(gone,), daemon=True).start()
     for f in glob.glob(f'{DIR}/claude-*.json'): os.remove(f)
     seen, shown = {}, {}
     while True:
@@ -118,8 +135,7 @@ def main():
                 try: os.remove(f'{DIR}/{tid}.json')
                 except OSError: pass
                 del shown[tid]
-        # the island holds our stdin open; when it goes away, so do we
-        if select.select([0], [], [], 1)[0] and not os.read(0, 64): break
+        if gone.wait(1): break
     for tid in shown:
         try: os.remove(f'{DIR}/{tid}.json')
         except OSError: pass

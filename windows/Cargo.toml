@@ -1,0 +1,31 @@
+[package]
+name = "atoll-island"
+version = "1.1.0"
+edition = "2021"
+description = "Atoll for Windows: a living island near the top of the screen"
+license = "MIT"
+publish = false
+
+[dependencies]
+tiny-skia = "0.11"
+ttf-parser = "0.25"
+rquickjs = { version = "0.9", features = ["loader"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+resvg = { version = "0.45", default-features = false }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = [
+  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_System_Threading",
+  "Win32_Storage_FileSystem", "Win32_UI_Controls_Dialogs", "Win32_System_Registry", "Win32_Graphics_Dwm",
+  "Win32_System_Com", "Win32_System_SystemInformation", "Win32_Security",
+]
+
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

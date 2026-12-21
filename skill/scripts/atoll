@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs atoll.py with whichever Python 3 this computer has: python3 on Linux, and on Windows
+# (Git Bash, as Claude Code uses) also python or the py launcher. Same commands everywhere.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for py in python3 python "py -3"; do
+  if $py -c 'import sys; sys.exit(sys.version_info[0] != 3)' >/dev/null 2>&1; then
+    exec $py "$here/atoll.py" "$@"
+  fi
+done
+echo "Atoll needs Python 3. On Windows: winget install Python.Python.3.12" >&2
+exit 1
