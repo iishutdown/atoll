@@ -54,6 +54,10 @@ To show the user what the island can do, run `python3 ~/.claude/skills/atoll/scr
 
 `$ATOLL components` lists everything that exists now, including what other agents added. `$ATOLL play confetti` plays an overlay once; confetti already plays by itself on `done`.
 
+## The resting icon
+
+When the user wants their own icon, run `$ATOLL icon /path/to/picture.svg` (PNG, SVG or JPEG, up to 4 MB; Atoll keeps a copy). `$ATOLL icon --choose` opens the desktop's file chooser, `$ATOLL icon palm` goes back to a drawn icon, and `$ATOLL icon` shows the current one. An SVG named `*-symbolic.svg` takes the island's colours. To make a new drawn icon that moves, add a component with `kind: 'icon'` instead (see below).
+
 ## When the user has to do something
 
 Use `ask` every time a task waits on the user, including when it finishes and the next step is theirs. It blocks until they answer, so run it in the background. It prints the `key` of the clicked button, `auto` if the `--until` command succeeded, or `timeout`/`cleared` with exit code 1.

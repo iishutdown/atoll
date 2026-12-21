@@ -7,6 +7,7 @@ Edit only the files in the skill, under `~/.claude/skills/atoll/extension/atoll@
 | `components/NAME.js` | One animation or icon each. The file name is the name used with `--show`. |
 | `lib.js` | Colours (`c`) and drawing helpers (`k`) |
 | `island.js`, `island.css` | The shape, hover, click, menu, card, and which task is shown |
+| `pick_icon.py` | Sets the resting icon to a drawn one or to a picture file (`$ATOLL icon`, and the menu's "Choose a picture…") |
 | `watch-claude.py` | Notices what each conversation is doing and picks its words and animation (`describe`) |
 | `extension.js` | Loader. The only file that needs a new login after a change, so avoid changing it. |
 

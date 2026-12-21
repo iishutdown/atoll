@@ -11,6 +11,8 @@
   atoll.py play NAME           play an overlay animation once
   atoll.py pin [ID]            show this task (no ID: automatic)
   atoll.py reload              install the skill's extension files and load them live
+  atoll.py icon [NAME|FILE]    the resting icon: a drawn one (atoll, palm), or your own PNG, SVG or JPEG
+  atoll.py icon --choose       pick the picture in the desktop's file chooser
   atoll.py ask ID --title T --detail TEXT [--button key=Label ...] [--until SHELL_CONDITION] [--timeout SECONDS]
 
 `ask` pops out what the user has to do. It blocks, then prints the key of the button
@@ -119,11 +121,11 @@ def write(path, t):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('cmd', choices=['set', 'done', 'fail', 'clear', 'list', 'ask', 'components', 'play', 'pin', 'reload'])
+    p.add_argument('cmd', choices=['set', 'done', 'fail', 'clear', 'list', 'ask', 'components', 'play', 'pin', 'reload', 'icon'])
     p.add_argument('id', nargs='?')
     p.add_argument('--title'); p.add_argument('--percent', type=float); p.add_argument('--detail'); p.add_argument('--eta', type=float)
     p.add_argument('--button', action='append', default=[]); p.add_argument('--until'); p.add_argument('--timeout', type=float)
-    p.add_argument('--steps'); p.add_argument('--show'); p.add_argument('--data')
+    p.add_argument('--steps'); p.add_argument('--show'); p.add_argument('--data'); p.add_argument('--choose', action='store_true')
     a = p.parse_args()
     if a.steps and not re.fullmatch(r'\d+/[1-9]\d*', a.steps): p.error('--steps must look like 2/6')
     try: data = json.loads(a.data) if a.data else None
@@ -137,6 +139,8 @@ def main():
         return
     if a.cmd == 'components': return components()
     if a.cmd == 'reload': return reload()
+    if a.cmd == 'icon':  # the extension's own helper, so the island's menu and this command do the same
+        sys.exit(subprocess.run([sys.executable, os.path.join(EXT, 'pick_icon.py')] + (['--choose'] if a.choose else [a.id] if a.id else [])).returncode)
     if a.cmd == 'pin': return write(os.path.join(DIR, '.command'), {'cmd': 'pin', 'name': a.id, 'nonce': secrets.token_hex(8)})
     if a.cmd == 'play':
         if not command('play', a.id).get('played'): sys.exit(f'"{a.id}" is not an overlay; see: atoll.py components')

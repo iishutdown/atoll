@@ -39,6 +39,17 @@ python3 ~/.claude/skills/atoll/scripts/demo.py
 
 A green or red dot on the resting pill means a task ended while you were away.
 
+### Your own icon
+
+Right-click the island and pick **Choose a picture…**, or give the file from a terminal:
+
+```bash
+python3 ~/.claude/skills/atoll/scripts/atoll.py icon ~/Pictures/logo.svg   # PNG, SVG or JPEG, up to 4 MB
+python3 ~/.claude/skills/atoll/scripts/atoll.py icon palm                  # back to a drawn icon
+```
+
+Atoll keeps its own copy, in `~/.local/share/atoll/icons`, so you can move or delete the original. It is shown 20 pixels high and breathes gently while a task runs. A square picture with a transparent background looks best. Name an SVG `something-symbolic.svg` to have it take the island's colours, such as amber when it's your turn. The menu keeps **Your picture** next to the drawn icons, so you can switch back and forth.
+
 ## From your own scripts
 
 ```bash
