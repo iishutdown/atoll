@@ -1,11 +1,10 @@
 # Drives the real island on a Windows machine (GitHub Actions): commands, hover, drag, the magnet, quit.
-# Fails on the first thing that doesn't work. Small pictures of the island go to the log as notices.
+# Fails on the first thing that doesn't work. Small pictures of the island go to the log (lines starting with SHOT, base64 PNG).
 param([string]$Exe)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing.Common, System.Drawing.Primitives
-$refs = @([System.Drawing.Bitmap].Assembly.Location, [System.Drawing.Size].Assembly.Location, [System.ComponentModel.Component].Assembly.Location)
-Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
-using System; using System.Runtime.InteropServices; using System.Drawing; using System.Drawing.Imaging;
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
 public static class W {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, string t);
@@ -16,10 +15,6 @@ public static class W {
     public static RECT Rect() { RECT r; GetWindowRect(FindWindow("AtollIsland", null), out r); return r; }
     public static void Down() { mouse_event(2, 0, 0, 0, IntPtr.Zero); }
     public static void Up() { mouse_event(4, 0, 0, 0, IntPtr.Zero); }
-    public static string Shot(int x, int y, int w, int h) {
-        using (var b = new Bitmap(w, h)) { using (var g = Graphics.FromImage(b)) g.CopyFromScreen(x, y, 0, 0, b.Size);
-            using (var m = new System.IO.MemoryStream()) { b.Save(m, ImageFormat.Png); return Convert.ToBase64String(m.ToArray()); } }
-    }
 }
 '@
 [W]::SetProcessDPIAware() | Out-Null
@@ -33,7 +28,11 @@ $settings = Join-Path $env:APPDATA 'atoll\atoll.json'
 function Check($ok, $what) { if (-not $ok) { throw "FAILED: $what" } ; Write-Host "ok: $what" }
 function Shot($name) {
     $r = [W]::Rect(); $x = [Math]::Max(0, [int](($r.L + $r.R) / 2) - 300)
-    Write-Host "::notice title=shot $name::$([W]::Shot($x, [Math]::Max(0, $r.T - 4), 600, [Math]::Min(330, $r.B - $r.T + 8)))"
+    $b = [System.Drawing.Bitmap]::new(600, [Math]::Min(330, $r.B - $r.T + 8))
+    $g = [System.Drawing.Graphics]::FromImage($b)
+    $g.CopyFromScreen($x, [Math]::Max(0, $r.T - 4), 0, 0, $b.Size)
+    $m = [System.IO.MemoryStream]::new(); $b.Save($m, [System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $b.Dispose()
+    Write-Host "SHOT $name $([Convert]::ToBase64String($m.ToArray()))"
 }
 function Center { $r = [W]::Rect(); return @([int](($r.L + $r.R) / 2), [int](($r.T + $r.B) / 2)) }
 function Drag($fromX, $fromY, $toX, $toY) {
