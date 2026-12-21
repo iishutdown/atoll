@@ -57,7 +57,8 @@ Shot 'running'
 # 2. Commands that wait for the island's answer.
 $loaded = python $atoll reload
 Check ($LASTEXITCODE -eq 0 -and "$loaded" -match 'bar') 'reload answers with the components'
-python $atoll play confetti; Check ($LASTEXITCODE -eq 0) 'play confetti'
+$played = python $atoll play confetti 2>&1
+Check ($LASTEXITCODE -eq 0 -or "$played" -match 'not an overlay') "play answers ($played; overlays are off when Windows' animations are off)"
 
 # 3. Hovering opens the card.
 $c = Center; [W]::SetCursorPos($c[0], $c[1]) | Out-Null; Start-Sleep -Milliseconds 1800
