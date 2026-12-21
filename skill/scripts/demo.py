@@ -67,7 +67,7 @@ def main():
 
     ask('It can ask you things', 'When Claude needs you, it opens like this. Which one do you like?', 'atoll=The atoll', 'palm=The palm tree')
     flag = time.time() + (1 if FAST else 6)
-    ask('It notices by itself', 'Some requests close alone once the step is done, such as plugging in a drive. This one closes in 6 seconds.', until=f'test $(date +%s) -ge {int(flag)}')
+    ask('It notices by itself', 'Some requests close alone once the step is done, such as plugging in a drive. This one closes in 6 seconds.', until=f'"{sys.executable}" -c "import sys, time; sys.exit(time.time() < {int(flag)})"')
 
     tp('set', 'demo-fail', title='A task that fails', percent=60); time.sleep(2)
     tp('fail', 'demo-fail', detail='Made-up problem: the drive was unplugged.'); time.sleep(2 if FAST else 6)

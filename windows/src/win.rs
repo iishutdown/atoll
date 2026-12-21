@@ -78,6 +78,8 @@ pub fn run(args: &[String]) {
             return;
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // A command left from before, such as the --quit of an update, is not for this island.
+        let _ = std::fs::remove_file(dir.join(".command"));
         forget_old_tasks(&dir);
         let isle = Island::new(dir.clone(), paths::ext(), paths::settings());
 
@@ -514,10 +516,12 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                // Taken first: ReleaseCapture sends WM_CAPTURECHANGED at once, which forgets the drag, and the click with it.
+                let drag = with(|a| a.drag.take()).flatten();
                 let _ = ReleaseCapture();
                 let (cx, cy) = lparam_xy(lp);
                 let action = with(|a| {
-                    let d = a.drag.take()?;
+                    let d = drag?;
                     if d.moving {
                         a.isle.release();
                         a.save_place(d.held);
