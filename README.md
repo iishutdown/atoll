@@ -13,7 +13,12 @@
 
 ## Install
 
-You need GNOME 50 with Python 3 and its GObject bindings (already there on Ubuntu 26.04).
+The easiest way is the [latest release](https://github.com/iishutdown/atoll/releases/latest):
+
+- **Windows:** download `Atoll-windows.zip`, unzip it, and double-click **Install Atoll.cmd**. You need Python 3 (`winget install Python.Python.3.12`).
+- **Linux:** download `atoll-linux.tar.gz`, unpack it, and run `./install.sh` inside. Then log out and back in once.
+
+Or from the source. On Linux, you need GNOME 50 with Python 3 and its GObject bindings (already there on Ubuntu 26.04).
 
 ```bash
 git clone https://github.com/iishutdown/atoll.git
