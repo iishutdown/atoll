@@ -1,7 +1,10 @@
-# Installs Atoll on Windows for this user: the island (atoll-island.exe) and the skill for Claude Code.
-# Run it again to update:  powershell -ExecutionPolicy Bypass -File install.ps1
+# Installs Atoll on Windows for this user: the island (atoll-island.exe), the skill for Claude Code, and a short
+# rule that makes Claude Code use it by default in every conversation.
+# Run it again to update:  powershell -ExecutionPolicy Bypass -File install.ps1   (add -NoRule to leave the rule out)
+param([switch]$NoRule)
 $ErrorActionPreference = 'Stop'
 $here  = $PSScriptRoot
+$rule  = Join-Path $env:USERPROFILE '.claude\rules\atoll.md'
 $skill = Join-Path $env:USERPROFILE '.claude\skills\atoll'
 $exe   = Join-Path $skill 'bin\atoll-island.exe'
 
@@ -35,6 +38,14 @@ if (Test-Path (Join-Path $here 'skill\bin\atoll-island.exe')) {
         Write-Host "Downloading the island from $url"
         Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe
     }
+}
+
+# The rule for Claude Code, the same file as on Linux.
+if ($NoRule) { Remove-Item -Force -ErrorAction SilentlyContinue $rule }
+else {
+    New-Item -ItemType Directory -Force -Path (Split-Path $rule) | Out-Null
+    Copy-Item -Force (Join-Path $here 'rule.md') $rule
+    Write-Host "Claude Code will use Atoll by default in new conversations: $rule"
 }
 
 # Starts with Windows, and now.

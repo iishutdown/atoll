@@ -1,6 +1,6 @@
 ---
 name: atoll
-description: Use when starting, or already running, any task on this PC (Linux or Windows) that will take longer than about a minute (copying or verifying files, backups, downloads, builds, installs, video encoding, imports, long scripts), when a running task needs the user to act or choose, when the user asks to see progress, or when changing or adding an animation, icon or component of the Atoll island (in the GNOME top bar, or near the top of the screen on Windows).
+description: Use in every conversation on this PC (Linux or Windows), so the user can keep an eye on what Claude is doing from the Atoll island: when starting or running any task with progress to show (copies, downloads, builds, installs, tests, scripts), whenever the user must answer yes or no, pick one of a few options, or act, when the user asks to see progress, or when changing or adding an animation, icon or component of the Atoll island (in the GNOME top bar, or near the top of the screen on Windows).
 ---
 
 # Atoll, the island at the top of the screen
@@ -16,7 +16,10 @@ A pill at the top center of the screen: in the GNOME top bar on Linux (the date 
 
 Hovering makes it grow slightly, and staying on it opens the details. A click opens Claude at that conversation. A right-click chooses which running task is shown, the icon, and whether it sits in the bar or floats just below it, above all windows and in the size the user picked.
 
-Your part: report every task longer than about a minute that has something to measure, and ask through the island when the user must act.
+Atoll is how the user keeps an eye on what Claude is doing, and answers simple decisions (yes or no, pick one of these) without switching to the Claude app. Your part:
+
+- Report every task that has something to show, however short: progress, steps, or what it is doing now.
+- Put every yes or no, every pick-one question and every step the user must take on the island with `ask`, as well as in the chat, and act on the answer from either place.
 
 `ATOLL="$HOME/.claude/skills/atoll/scripts/atoll"` (it finds Python 3 under any of its names, also in Git Bash on Windows)
 
@@ -58,9 +61,9 @@ To show the user what the island can do, run `python3 ~/.claude/skills/atoll/scr
 
 When the user wants their own icon, run `$ATOLL icon /path/to/picture.svg` (PNG, SVG or JPEG, up to 4 MB; Atoll keeps a copy). `$ATOLL icon --choose` opens the desktop's file chooser, `$ATOLL icon palm` goes back to a drawn icon, and `$ATOLL icon` shows the current one. An SVG named `*-symbolic.svg` takes the island's colours. To make a new drawn icon that moves, add a component with `kind: 'icon'` instead (see below).
 
-## When the user has to do something
+## When the user has to answer or do something
 
-Use `ask` every time a task waits on the user, including when it finishes and the next step is theirs. It blocks until they answer, so run it in the background. It prints the `key` of the clicked button, `auto` if the `--until` command succeeded, or `timeout`/`cleared` with exit code 1.
+Use `ask` every time you wait on the user: a yes or no ("Shall I install the update?"), a choice between a few options, a step they must take, or a task that finished and the next step is theirs. It blocks until they answer, so run it in the background. It prints the `key` of the clicked button, `auto` if the `--until` command succeeded, or `timeout`/`cleared` with exit code 1.
 
 ```bash
 # Closes by itself as soon as the new drive is really there
@@ -68,12 +71,16 @@ answer=$($ATOLL ask swap-drive --title "Photos copied" \
   --detail "1. Unplug PHOTOS. It is safe to remove.
 2. Plug in the other drive." \
   --button later=Later --until "test -e /dev/disk/by-label/USB")
+
+# A decision: yes or no, or one of a few options
+answer=$($ATOLL ask theme --title "Which theme?" --detail "For the new settings page." \
+  --button dark=Dark --button light=Light --button both="Both, with a switch")
 ```
 
 - Title: what happened or what is needed, in a few words. Detail: the steps, one per line, numbered when there are several, starting with the verb.
-- Use `--until` when the computer can detect that the step is done. On Windows it runs in `cmd.exe`, so write it for that, such as `--until "if exist E:\ (exit 0) else (exit 1)"`. Otherwise give a button such as `done="I've done it"`. Use at most two buttons, the main one first; the island adds "Hide" itself.
+- Use `--until` when the computer can detect that the step is done. On Windows it runs in `cmd.exe`, so write it for that, such as `--until "if exist E:\ (exit 0) else (exit 1)"`. Otherwise give a button such as `done="I've done it"`. Use at most three buttons with short labels, the main or recommended one first; the island adds "Hide" itself. For a yes or no, use `--button yes=Yes --button no=No`, or labels that name the action.
 - Check that an action is safe before asking for it: eject a drive first, then ask the user to unplug it.
-- Say the same thing in the chat, because the user may be away from the PC.
+- Say the same thing in the chat, because the user may answer there instead. If they do, `$ATOLL clear ID` the question.
 - A click answers only the question on the island. Deleting, formatting, spending money, sending something or logging out needs the user's yes in the chat, and Claude's own permission prompts stay where they are.
 
 ## Pattern
