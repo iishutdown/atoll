@@ -20,17 +20,21 @@ Get-Process atoll-island -ErrorAction SilentlyContinue | Stop-Process -Force -Er
 New-Item -ItemType Directory -Force -Path (Join-Path $skill 'bin') | Out-Null
 Copy-Item -Recurse -Force (Join-Path $here 'skill\*') $skill
 
-# The island: built here when Rust is installed, otherwise the one from the latest release.
+# The island: already in the release download, else built here when Rust is installed, else from the latest release.
 $built = Join-Path $here 'windows\target\release\atoll-island.exe'
-if (Get-Command cargo -ErrorAction SilentlyContinue) {
-    Push-Location (Join-Path $here 'windows'); cargo build --release; Pop-Location
-}
-if (Test-Path $built) {
-    Copy-Item -Force $built $exe
+if (Test-Path (Join-Path $here 'skill\bin\atoll-island.exe')) {
+    # the release zip carries it, and it was copied with the skill above
 } else {
-    $url = 'https://github.com/iishutdown/atoll/releases/latest/download/atoll-island.exe'
-    Write-Host "Downloading the island from $url"
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe
+    if (Get-Command cargo -ErrorAction SilentlyContinue) {
+        Push-Location (Join-Path $here 'windows'); cargo build --release; Pop-Location
+    }
+    if (Test-Path $built) {
+        Copy-Item -Force $built $exe
+    } else {
+        $url = 'https://github.com/iishutdown/atoll/releases/latest/download/atoll-island.exe'
+        Write-Host "Downloading the island from $url"
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe
+    }
 }
 
 # Starts with Windows, and now.
